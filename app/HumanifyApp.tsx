@@ -1,202 +1,71 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type PointerEvent as ReactPointerEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
-type Page = "home" | "chat" | "my-dashboard" | "team-dashboard" | "skill-hub";
-type Role = "employee" | "admin";
-type SkillGroup = "local" | "uploaded" | "downloaded";
-type ScenarioId = "finance" | "growth" | "briefing" | "market";
-
-type ChatScenario = {
-  id: ScenarioId;
-  title: string;
-  prompt: string;
-  attachment?: string;
-  recommendation: string;
-  details: Array<{ label: string; value: string }>;
-  generating: string;
-  ready: string;
-  output: { name: string; meta: string; mark: string };
-  usedSkill: string;
-  createdSkill: string;
-  sources: Array<{ title: string; meta: string; type: "document" | "link" }>;
-  knowledge: Array<{ title: string; meta: string }>;
+type Page = "home" | "chat" | "review" | "my-dashboard" | "team-dashboard" | "skill-hub";
+type Scope = "internal" | "client";
+type User = { id: string; organizationId: string; email: string; name: string; role: "employee" | "admin" };
+type Client = { id: string; name: string; description: string };
+type Project = { id: string; client_id: string; name: string; description: string };
+type Skill = {
+  id: string; name: string; purpose: string; visibility: "personal" | "organization"; owner_id: string;
+  creator: string; status: string; definition: Record<string, any>;
+};
+type Memory = {
+  id: string; scope: "company" | "account" | "project"; category: string; statement: string;
+  confidence: number; evidence: Record<string, string>; source_date?: string; status: string;
+};
+type UsageRow = { category: "chats" | "skills"; total: number; day: string };
+type ConversationSummary = { id: string; title: string; scope: Scope; status: string; skill_id?: string; updated_at: string };
+type Bootstrap = {
+  user: User; clients: Client[]; projects: Project[]; conversations: ConversationSummary[]; skills: Skill[];
+  memories: Memory[]; usage: UsageRow[]; people: Array<{ id: string; name: string; email: string; role: string; tokens: number; skills: number }>;
+  liveModel: boolean;
+};
+type Message = { id: string; role: "user" | "assistant" | "system"; content: string; created_at: string };
+type Source = { id: string; filename: string; content_type: string; bytes: number; status: string; error?: string };
+type SkillDraft = {
+  name: string; purpose: string; whenToUse: string[]; inputs: Array<{ name: string; type: string; required: boolean }>;
+  clarificationQuestions: string[]; steps: string[]; contextRequirements: string[]; approvalPoints: string[];
+  outputContract: string[]; qualityChecks: string[];
+};
+type MemoryDraft = {
+  scope: "company" | "account" | "project"; category: string; statement: string;
+  evidence: { type: string; id: string; locator: string; quote: string }; sourceDate?: string | null;
+  confidence: number; supersedesId?: string | null;
+};
+type ReviewDraft = {
+  id: string; skillRecommended: boolean; skillReason: string; skill: SkillDraft | null;
+  memories: MemoryDraft[]; status: string;
+};
+type ConversationDetail = {
+  conversation: Record<string, any>; messages: Message[]; sources: Source[]; review: ReviewDraft | null;
 };
 
-type SkillItem = {
-  id: number;
-  name: string;
-  creator?: string;
-  team?: string;
-  department?: string;
-};
+const financePrompt = "Review the attached quarterly financial report. Produce an executive analysis, identify material changes and risks, and create a slide-by-slide presentation outline for leadership.";
 
-const recentSkills = ["Financial Slide Maker", "Client Report Analyzer", "Market Research Assistant", "Data Storyteller"];
-const recentChats = ["Prepare today's finance review", "Analyze Q2 customer growth", "Build a client briefing", "Summarize market signals"];
-
-const chatScenarios: Record<ScenarioId, ChatScenario> = {
-  finance: {
-    id: "finance",
-    title: "Financial Review Presentation",
-    prompt: "Based on this financial report, create a presentation for today's meeting.",
-    attachment: "Financial Report.docx",
-    recommendation: "Based on the client's presentation preferences, I recommend a concise executive summary with a minimal blue visual style.",
-    details: [
-      { label: "Topic", value: "Financial Performance Review" },
-      { label: "Audience", value: "Executive Leadership" },
-      { label: "Visual Style", value: "Minimal, Corporate Blue" },
-    ],
-    generating: "Generating your presentation...",
-    ready: "Your presentation is ready.",
-    output: { name: "Financial Report Presentation.pptx", meta: "Presentation · 4.8 MB", mark: "P" },
-    usedSkill: "Presentation Builder",
-    createdSkill: "Financial Report Slide Maker",
-    sources: [
-      { title: "Financial Report.docx", meta: "User Upload", type: "document" },
-      { title: "Northstar Investor Brief", meta: "Retrieved Source", type: "link" },
-    ],
-    knowledge: [
-      { title: "Client Financial Context", meta: "Client Knowledge" },
-      { title: "Executive Presentation Preferences", meta: "Company Knowledge" },
-    ],
-  },
-  growth: {
-    id: "growth",
-    title: "Q2 Customer Growth Analysis",
-    prompt: "Analyze the Q2 customer data and explain what is driving growth across regions and customer segments.",
-    attachment: "Q2_Customer_Data.csv",
-    recommendation: "Based on the company's growth targets and customer segment definitions, I recommend comparing quarter-over-quarter revenue, retention, and regional performance.",
-    details: [
-      { label: "Analysis Scope", value: "Q2 Customer Growth" },
-      { label: "Breakdown", value: "Region and Customer Segment" },
-      { label: "Output", value: "Executive Insight Summary" },
-    ],
-    generating: "Analyzing customer growth data...",
-    ready: "Your analysis is ready.",
-    output: { name: "Q2 Customer Growth Analysis.xlsx", meta: "Workbook · 2.1 MB", mark: "X" },
-    usedSkill: "Data Analytics",
-    createdSkill: "Customer Growth Analysis",
-    sources: [
-      { title: "Q2_Customer_Data.csv", meta: "User Upload", type: "document" },
-      { title: "Regional Sales Dashboard", meta: "Retrieved Source", type: "link" },
-    ],
-    knowledge: [
-      { title: "2026 Growth Targets", meta: "Company Knowledge" },
-      { title: "Customer Segment Definitions", meta: "Company Knowledge" },
-    ],
-  },
-  briefing: {
-    id: "briefing",
-    title: "Northstar Client Briefing",
-    prompt: "Build a concise client briefing for tomorrow's Northstar Capital meeting.",
-    attachment: "Northstar_Meeting_Notes.docx",
-    recommendation: "I recommend focusing the briefing on the client's growth priorities, open decisions, and the three risks most relevant to tomorrow's meeting.",
-    details: [
-      { label: "Objective", value: "Prepare for Client Meeting" },
-      { label: "Audience", value: "Account and Strategy Teams" },
-      { label: "Tone", value: "Concise and Decision-Oriented" },
-    ],
-    generating: "Building your client briefing...",
-    ready: "Your client briefing is ready.",
-    output: { name: "Northstar Client Briefing.pdf", meta: "PDF Document · 1.7 MB", mark: "B" },
-    usedSkill: "Client Brief Builder",
-    createdSkill: "Northstar Meeting Brief",
-    sources: [
-      { title: "Northstar_Meeting_Notes.docx", meta: "User Upload", type: "document" },
-      { title: "Northstar Account Plan", meta: "Retrieved Source", type: "document" },
-    ],
-    knowledge: [
-      { title: "Northstar Growth Priorities", meta: "Client Knowledge" },
-      { title: "Account Communication Style", meta: "Company Knowledge" },
-    ],
-  },
-  market: {
-    id: "market",
-    title: "Market Signals Summary",
-    prompt: "Summarize the latest market signals for our strategy team.",
-    recommendation: "I recommend organizing the brief around competitive moves, demand shifts, and the implications that require a decision this week.",
-    details: [
-      { label: "Market", value: "Enterprise AI Services" },
-      { label: "Time Horizon", value: "Last 30 Days" },
-      { label: "Audience", value: "Strategy Team" },
-    ],
-    generating: "Synthesizing current market signals...",
-    ready: "Your market brief is ready.",
-    output: { name: "Market Signals Brief.docx", meta: "Document · 980 KB", mark: "D" },
-    usedSkill: "Market Research Assistant",
-    createdSkill: "Monthly Market Signal Brief",
-    sources: [
-      { title: "Industry Outlook", meta: "Retrieved Source", type: "link" },
-      { title: "Competitor Activity Log.xlsx", meta: "Company Source", type: "document" },
-    ],
-    knowledge: [
-      { title: "Strategic Priorities", meta: "Company Knowledge" },
-      { title: "Competitive Landscape", meta: "Company Knowledge" },
-    ],
-  },
-};
-
-const chatScenarioByTitle: Record<string, ScenarioId> = {
-  "Prepare today's finance review": "finance",
-  "Analyze Q2 customer growth": "growth",
-  "Build a client briefing": "briefing",
-  "Summarize market signals": "market",
-};
-
-const initialMySkills: Record<SkillGroup, SkillItem[]> = {
-  local: [
-    { id: 1, name: "Meeting Notes Synthesizer" },
-    { id: 2, name: "Research Brief Builder" },
-    { id: 3, name: "Campaign Copy Reviewer" },
-  ],
-  uploaded: [
-    { id: 4, name: "Client Report Analyzer" },
-    { id: 5, name: "Data Storyteller" },
-    { id: 6, name: "Executive Summary Writer" },
-  ],
-  downloaded: [
-    { id: 7, name: "Market Research Assistant" },
-    { id: 8, name: "Contract Risk Scanner" },
-    { id: 9, name: "Sales Forecast Helper" },
-  ],
-};
-
-const organizationSkills: SkillItem[] = [
-  { id: 21, name: "Financial Slide Maker", creator: "Sebastian", team: "Strategy", department: "Finance" },
-  { id: 22, name: "Client Report Analyzer", creator: "Yi Wu", team: "Advisory", department: "Consulting" },
-  { id: 23, name: "Market Research Assistant", creator: "Youran", team: "Research", department: "Marketing" },
-  { id: 24, name: "Contract Risk Scanner", creator: "Kim", team: "Operations", department: "Legal" },
-  { id: 25, name: "Sales Forecast Helper", creator: "Amelia", team: "Growth", department: "Sales" },
-];
-
-const people = [
-  { name: "Yi Wu", initials: "YW", tokens: 15200, skills: 12, team: "Advisory", department: "Consulting" },
-  { name: "Sebastian", initials: "SB", tokens: 20000, skills: 15, team: "Strategy", department: "Finance" },
-  { name: "Youran", initials: "YR", tokens: 13000, skills: 20, team: "Research", department: "Marketing" },
-  { name: "Kim", initials: "KM", tokens: 10000, skills: 8, team: "Operations", department: "Legal" },
-  { name: "Amelia", initials: "AM", tokens: 18400, skills: 14, team: "Growth", department: "Sales" },
-];
-
-const knowledgeGroups = [
-  { title: "Company Knowledge", items: ["Brand Guidelines", "Internal Policies", "Executive Communication Style", "Product Positioning"] },
-  { title: "Northstar Capital", items: ["Financial Context", "Presentation Preferences", "Growth Priorities", "Risk Profile"] },
-  { title: "Arcadia Retail", items: ["Market Research", "Campaign History", "Customer Segments", "Brand Voice"] },
-];
+function api<T>(url: string, init?: RequestInit): Promise<T> {
+  return fetch(url, {
+    ...init,
+    headers: init?.body instanceof FormData ? init.headers : { "Content-Type": "application/json", ...init?.headers },
+  }).then(async (response) => {
+    const payload = await response.json().catch(() => ({})) as Record<string, any>;
+    if (!response.ok) throw new Error(payload.error || `Request failed (${response.status}).`);
+    return payload as T;
+  });
+}
 
 function formatTokens(value: number) {
   if (value < 1000) return String(value);
   return `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}K`;
 }
 
-function InitialsAvatar({ initials, small = false }: { initials: string; small?: boolean }) {
-  return <span className={`avatar ${small ? "avatar-small" : ""}`}>{initials}</span>;
+function initials(name: string) {
+  return name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
+}
+
+function InitialsAvatar({ name, small = false }: { name: string; small?: boolean }) {
+  return <span className={`avatar ${small ? "avatar-small" : ""}`}>{initials(name)}</span>;
 }
 
 function SquareIcon({ tone = "neutral" }: { tone?: "neutral" | "violet" | "blue" }) {
@@ -215,291 +84,225 @@ function DocumentIcon() {
   return <span className="document-icon" aria-hidden="true">▤</span>;
 }
 
-function LinkIcon() {
-  return <span className="link-icon" aria-hidden="true">↗</span>;
-}
-
 function IconButton({ label, children, onClick, disabled = false }: { label: string; children: React.ReactNode; onClick?: () => void; disabled?: boolean }) {
-  return (
-    <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}>
-      {children}
-    </button>
-  );
+  return <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
-function Sidebar({
-  page,
-  role,
-  onNavigate,
-  onNewChat,
-  onRoleChange,
-  onSkillSelect,
-  onChatSelect,
-}: {
-  page: Page;
-  role: Role;
-  onNavigate: (page: Page) => void;
-  onNewChat: () => void;
-  onRoleChange: (role: Role) => void;
-  onSkillSelect: (skill: string) => void;
-  onChatSelect: (chat: string) => void;
+function Sidebar({ data, page, navigate, newTask, openConversation }: {
+  data: Bootstrap; page: Page; navigate: (page: Page) => void; newTask: () => void; openConversation: (id: string) => void;
 }) {
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
-  const [profileOpen, setProfileOpen] = useState(false);
-
-  const dashboardPage: Page = role === "employee" ? "my-dashboard" : "team-dashboard";
-
+  const recentSkills = skillsOpen ? data.skills : data.skills.slice(0, 2);
+  const recentChats = chatsOpen ? data.conversations : data.conversations.slice(0, 2);
+  const dashboardPage: Page = data.user.role === "admin" ? "team-dashboard" : "my-dashboard";
   return (
     <aside className="sidebar">
       <div className="brand-row">
-        <button className="wordmark" type="button" onClick={() => onNavigate("home")}>Humanify</button>
-        <IconButton label="Start a new chat" onClick={onNewChat}>+</IconButton>
+        <button className="wordmark" type="button" onClick={() => navigate("home")}>Humanify</button>
+        <IconButton label="Start a new task" onClick={newTask}>+</IconButton>
       </div>
-
       <nav className="primary-nav" aria-label="Primary navigation">
-        <button className={`nav-button ${page === dashboardPage ? "active" : ""}`} type="button" onClick={() => onNavigate(dashboardPage)}>
-          <span className="dashboard-glyph" aria-hidden="true">◔</span>
-          Dashboard
+        <button className={`nav-button ${page === dashboardPage || page === "my-dashboard" ? "active" : ""}`} type="button" onClick={() => navigate(dashboardPage)}>
+          <span className="dashboard-glyph" aria-hidden="true">◔</span>Dashboard
         </button>
-        <button className={`nav-button ${page === "skill-hub" ? "active" : ""}`} type="button" onClick={() => onNavigate("skill-hub")}>
-          <span className="toolkit-glyph" aria-hidden="true">▣</span>
-          Skill Hub
+        <button className={`nav-button ${page === "skill-hub" ? "active" : ""}`} type="button" onClick={() => navigate("skill-hub")}>
+          <span className="toolkit-glyph" aria-hidden="true">▣</span>Skill Hub
         </button>
       </nav>
-
-      <SidebarSection
-        title="Skills"
-        items={skillsOpen ? recentSkills : recentSkills.slice(0, 2)}
-        type="skill"
-        expanded={skillsOpen}
-        onToggle={() => setSkillsOpen((value) => !value)}
-        onSelect={onSkillSelect}
-      />
-      <SidebarSection
-        title="Chats"
-        items={chatsOpen ? recentChats : recentChats.slice(0, 2)}
-        type="chat"
-        expanded={chatsOpen}
-        onToggle={() => setChatsOpen((value) => !value)}
-        onSelect={onChatSelect}
-      />
-
+      <section className="sidebar-section">
+        <p>Skills</p>
+        {recentSkills.map((skill) => <button type="button" key={skill.id} onClick={() => navigate("skill-hub")}><SquareIcon /><span>{skill.name}</span></button>)}
+        {data.skills.length > 2 && <button className="section-more" type="button" onClick={() => setSkillsOpen(!skillsOpen)} aria-label={skillsOpen ? "Show fewer Skills" : "Show all Skills"}>•••</button>}
+      </section>
+      <section className="sidebar-section">
+        <p>Chats</p>
+        {recentChats.map((conversation) => <button type="button" key={conversation.id} onClick={() => openConversation(conversation.id)}><CircleIcon /><span>{conversation.title}</span></button>)}
+        {data.conversations.length > 2 && <button className="section-more" type="button" onClick={() => setChatsOpen(!chatsOpen)} aria-label={chatsOpen ? "Show fewer Chats" : "Show all Chats"}>•••</button>}
+      </section>
       <div className="profile-wrap">
-        {profileOpen && (
-          <div className="profile-popover">
-            <p className="eyebrow">Prototype Preview</p>
-            <button className={role === "employee" ? "selected" : ""} type="button" onClick={() => { onRoleChange("employee"); setProfileOpen(false); }}>
-              Employee View
-            </button>
-            <button className={role === "admin" ? "selected" : ""} type="button" onClick={() => { onRoleChange("admin"); setProfileOpen(false); }}>
-              Admin View
-            </button>
-            <p className="popover-note">Role switching is available only in this prototype.</p>
-          </div>
-        )}
-        <button className="profile" type="button" onClick={() => setProfileOpen((value) => !value)} aria-expanded={profileOpen}>
-          <InitialsAvatar initials="YW" />
-          <span>
-            <strong>Yi Wu</strong>
-            <small>{role === "employee" ? "Employee Mode" : "Admin Mode"}</small>
-          </span>
-          <span className="profile-caret">⌃</span>
-        </button>
+        <div className="profile static-profile">
+          <InitialsAvatar name={data.user.name} />
+          <span><strong>{data.user.name}</strong><small>{data.user.role === "admin" ? "Admin Mode" : "Employee Mode"}</small></span>
+        </div>
       </div>
     </aside>
   );
 }
 
-function SidebarSection({ title, items, type, expanded, onToggle, onSelect }: { title: string; items: string[]; type: "skill" | "chat"; expanded: boolean; onToggle: () => void; onSelect: (item: string) => void }) {
-  return (
-    <section className="sidebar-section">
-      <h2>{title}</h2>
-      <div className="sidebar-items">
-        {items.map((item) => (
-          <button type="button" key={item} onClick={() => onSelect(item)}>
-            {type === "skill" ? <SquareIcon /> : <CircleIcon />}
-            <span>{item}</span>
-          </button>
-        ))}
-        <button className="ellipsis-row" type="button" onClick={onToggle} aria-label={expanded ? `Show fewer ${title}` : `Show all ${title}`}>
-          {type === "skill" ? <SquareIcon /> : <CircleIcon />}
-          <span>{expanded ? "Show less" : "•••"}</span>
-        </button>
-      </div>
-    </section>
-  );
-}
-
-function MainPage({ onSend, onDemo, onPlaceholder }: { onSend: (prompt: string, attached: boolean) => void; onDemo: () => void; onPlaceholder: (label: string) => void }) {
-  const [prompt, setPrompt] = useState("");
-  const [attached, setAttached] = useState(false);
-
+function Home({ data, startingSkill, onStart, onDemo }: {
+  data: Bootstrap; startingSkill: Skill | null;
+  onStart: (value: { scope: Scope; clientId?: string; projectId?: string; prompt: string; files: File[]; skillId?: string }) => Promise<void>;
+  onDemo: () => Promise<void>;
+}) {
+  const [scope, setScope] = useState<Scope>("internal");
+  const [clientId, setClientId] = useState(data.clients[0]?.id || "");
+  const availableProjects = data.projects.filter((project) => project.client_id === clientId);
+  const [projectId, setProjectId] = useState(availableProjects[0]?.id || "");
+  const [prompt, setPrompt] = useState(startingSkill ? `Use ${startingSkill.name} to help me with this task.` : "");
+  const [files, setFiles] = useState<File[]>([]);
+  const [busy, setBusy] = useState(false);
+  const submit = async () => {
+    if (!prompt.trim() || (scope === "client" && (!clientId || !projectId))) return;
+    setBusy(true);
+    try { await onStart({ scope, clientId, projectId, prompt, files, skillId: startingSkill?.id }); } finally { setBusy(false); }
+  };
   return (
     <main className="main-page page-scroll">
       <div className="home-content">
         <div className="home-kicker"><span className="pulse-dot" /> Enterprise intelligence, made reusable</div>
         <h1>What should we work on?</h1>
+        {startingSkill && <div className="active-skill-banner"><SquareIcon tone="violet" /><span><small>Using Skill</small><strong>{startingSkill.name}</strong></span></div>}
+        <div className="scope-picker" role="group" aria-label="Work scope">
+          <button className={scope === "internal" ? "active" : ""} type="button" onClick={() => setScope("internal")}><strong>Internal Work</strong><small>Company context</small></button>
+          <button className={scope === "client" ? "active" : ""} type="button" onClick={() => setScope("client")}><strong>Client Work</strong><small>Account + project memory</small></button>
+        </div>
+        {scope === "client" && (
+          <div className="scope-fields">
+            <label>Client<select value={clientId} onChange={(event) => { const nextClientId = event.target.value; setClientId(nextClientId); setProjectId(data.projects.find((project) => project.client_id === nextClientId)?.id || ""); }}><option value="">Select client</option>{data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
+            <label>Project<select value={projectId} onChange={(event) => setProjectId(event.target.value)}><option value="">Select project</option>{availableProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+          </div>
+        )}
         <div className="prompt-composer">
           <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Work with Humanify" aria-label="Message Humanify" />
-          {attached && <div className="attachment-chip"><DocumentIcon /> Financial Report.docx <button type="button" onClick={() => setAttached(false)} aria-label="Remove attachment">×</button></div>}
+          {files.length > 0 && <div className="attachment-list">{files.map((file) => <span className="attachment-chip" key={file.name}><DocumentIcon />{file.name}<button type="button" onClick={() => setFiles(files.filter((item) => item !== file))}>×</button></span>)}</div>}
           <div className="composer-actions">
-            <IconButton label="Attach files" onClick={() => setAttached(true)}>+</IconButton>
-            <IconButton label="Send message" disabled={!prompt.trim()} onClick={() => onSend(prompt, attached)}>↑</IconButton>
+            <label className="icon-button file-picker" title="Attach files">+<input type="file" multiple accept=".pdf,.docx,.xlsx,.csv,.txt,.md" onChange={(event) => setFiles(Array.from(event.target.files || []).slice(0, 5))} /></label>
+            <IconButton label="Send message" disabled={busy || !prompt.trim()} onClick={submit}>{busy ? "…" : "↑"}</IconButton>
           </div>
         </div>
-
-        <div className="quick-heading">
-          <span>Quick Start</span>
-          <button className="demo-button" type="button" onClick={onDemo}><span>▶</span> Run Demo</button>
-        </div>
+        <div className="quick-heading"><span>Quick Start</span><button className="demo-button" type="button" disabled={busy} onClick={onDemo}><span>▶</span> Run Demo</button></div>
         <div className="quick-grid">
-          <QuickCard number="01" title="Create a Skill" description="Turn a proven workflow into a reusable team capability." onClick={() => onPlaceholder("Create a Skill")} />
-          <QuickCard number="02" title="Manage Client Knowledge" description="Keep client context organized, current, and ready to use." onClick={() => onPlaceholder("Manage Client Knowledge")} />
-          <QuickCard number="03" title="Manage Company Knowledge" description="Connect shared standards, context, and institutional memory." onClick={() => onPlaceholder("Manage Company Knowledge")} />
+          <QuickCard number="01" title="Create a Skill" description="Complete any useful task and let Humanify identify the reusable workflow." />
+          <QuickCard number="02" title="Manage Client Knowledge" description="Review confirmed account and project memory with evidence and history." />
+          <QuickCard number="03" title="Manage Company Knowledge" description="Build shared standards and context from internal work." />
         </div>
       </div>
     </main>
   );
 }
 
-function QuickCard({ number, title, description, onClick }: { number: string; title: string; description: string; onClick: () => void }) {
-  return (
-    <button className="quick-card" type="button" onClick={onClick}>
-      <span className="quick-number">{number}</span>
-      <strong>{title}</strong>
-      <p>{description}</p>
-      <span className="card-arrow">↗</span>
-    </button>
-  );
+function QuickCard({ number, title, description }: { number: string; title: string; description: string }) {
+  return <div className="quick-card"><span className="quick-number">{number}</span><strong>{title}</strong><p>{description}</p><span className="card-arrow">↗</span></div>;
 }
 
-function ChatPage({ prompt, demo, attached, scenario }: { prompt: string; demo: boolean; attached: boolean; scenario: ChatScenario }) {
-  const [stage, setStage] = useState(demo ? 0 : 4);
-  const [created, setCreated] = useState(false);
-  const [declined, setDeclined] = useState(false);
-  const [panelWidth, setPanelWidth] = useState(33);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!demo || stage >= 4) return;
-    const timer = window.setTimeout(() => setStage((value) => value + 1), stage === 0 ? 700 : 1150);
-    return () => window.clearTimeout(timer);
-  }, [demo, stage]);
-
-  const startResize = useCallback((event: ReactPointerEvent<HTMLButtonElement>) => {
-    event.currentTarget.setPointerCapture(event.pointerId);
-    const onMove = (moveEvent: PointerEvent) => {
-      if (!containerRef.current) return;
-      const rect = containerRef.current.getBoundingClientRect();
-      const next = ((rect.right - moveEvent.clientX) / rect.width) * 100;
-      setPanelWidth(Math.max(24, Math.min(46, next)));
-    };
-    const onUp = () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-  }, []);
-
+function Chat({ detail, data, loading, streamingText, onMessage, onFinish, reload }: {
+  detail: ConversationDetail; data: Bootstrap; loading: boolean;
+  streamingText: string;
+  onMessage: (content: string) => Promise<void>; onFinish: () => Promise<void>; reload: () => Promise<void>;
+}) {
+  const [followUp, setFollowUp] = useState("");
+  const client = data.clients.find((item) => item.id === detail.conversation.client_id);
+  const project = data.projects.find((item) => item.id === detail.conversation.project_id);
+  const memories = data.memories.filter((memory) =>
+    detail.conversation.scope === "internal" ? memory.scope === "company" : memory.scope !== "company"
+  ).slice(0, 8);
+  const send = async () => {
+    if (!followUp.trim()) return;
+    const value = followUp;
+    setFollowUp("");
+    await onMessage(value);
+  };
   return (
-    <main className="chat-page" ref={containerRef}>
-      <section className="conversation" style={{ width: `${100 - panelWidth}%` }}>
+    <main className="chat-page">
+      <section className="conversation">
         <div className="conversation-header">
-          <div><span className="eyebrow">Active Task</span><h1>{scenario.title}</h1></div>
-          <span className={`status-pill ${stage < 4 ? "working" : ""}`}>{stage < 4 ? "In progress" : "Ready"}</span>
+          <div><span className="eyebrow">{detail.conversation.scope === "internal" ? "Internal Work" : `${client?.name || "Client"} · ${project?.name || "Project"}`}</span><h1>{detail.conversation.title}</h1></div>
+          <span className={`status-pill ${detail.conversation.status !== "completed" ? "working" : ""}`}>{detail.conversation.status.replace("_", " ")}</span>
         </div>
         <div className="conversation-scroll">
-          <div className="user-message">
-            <div>
-              <p>{prompt || scenario.prompt}</p>
-              {attached && scenario.attachment && <span className="message-file"><DocumentIcon /> {scenario.attachment}</span>}
-            </div>
-            <InitialsAvatar initials="YW" />
-          </div>
-
-          {stage >= 1 && (
-            <div className="assistant-block fade-up">
-              <AssistantMark />
-              <div className="assistant-content">
-                <h2>Details Confirmation</h2>
-                <p className="assistant-copy">{scenario.recommendation}</p>
-                <div className="confirmation-card">
-                  {scenario.details.map((detail, index) => <ConfirmationRow key={detail.label} label={detail.label} value={detail.value} delay={index} />)}
-                </div>
-              </div>
-            </div>
+          {detail.messages.length === 0 && <div className="empty-conversation"><AssistantMark /><h2>Start the conversation</h2><p>Humanify will use only the sources and knowledge you are authorized to access.</p></div>}
+          {detail.messages.map((message) => message.role === "user"
+            ? <div className="user-message" key={message.id}><div><p>{message.content}</p></div><InitialsAvatar name={data.user.name} /></div>
+            : <div className="assistant-block" key={message.id}><AssistantMark /><div className="assistant-content markdown-output">{message.content}</div></div>
           )}
-
-          {stage >= 2 && stage < 3 && <div className="generation-line"><span className="spinner" /> {scenario.generating}</div>}
-
-          {stage >= 3 && (
-            <div className="assistant-block fade-up">
-              <AssistantMark />
-              <div className="assistant-content">
-                <p className="assistant-copy">{scenario.ready}</p>
-                <div className="file-card">
-                  <div className={`file-type file-${scenario.id}`}>{scenario.output.mark}</div>
-                  <div><strong>{scenario.output.name}</strong><small>{scenario.output.meta}</small></div>
-                  <button type="button" onClick={() => window.alert("Demo download complete.")}>Download <span>↓</span></button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {stage >= 4 && !declined && (
-            <div className="assistant-block fade-up reflection-block">
-              <AssistantMark />
-              <div className="assistant-content">
-                {created ? (
-                  <div className="success-message"><span>✓</span><div><strong>Skill created</strong><p>{scenario.createdSkill} is now available in your Skill Hub.</p></div></div>
-                ) : (
-                  <>
-                    <h2>Make this work reusable?</h2>
-                    <p className="assistant-copy">Would you like to save this process as a reusable Skill?</p>
-                    <div className="decision-actions">
-                      <button className="primary-action" type="button" onClick={() => setCreated(true)}>Create Skill</button>
-                      <button className="secondary-action" type="button" onClick={() => setDeclined(true)}>Not Now</button>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
-          )}
-          {declined && <div className="quiet-end">This task is complete. The workflow was not saved as a Skill.</div>}
+          {streamingText && <div className="assistant-block"><AssistantMark /><div className="assistant-content markdown-output">{streamingText}</div></div>}
+          {loading && !streamingText && <div className="generation-line"><span className="spinner" /> Humanify is working...</div>}
+          {detail.conversation.status === "review_pending" && <div className="success-message"><span>✓</span><div><strong>Your review is ready</strong><p>Confirm what Humanify should remember and reuse.</p></div></div>}
+          {detail.conversation.status === "completed" && <div className="quiet-end">This task is complete. Its approved learning is now available for reuse.</div>}
         </div>
-        <div className="chat-composer"><span>Ask a follow-up...</span><button type="button" aria-label="Send follow-up">↑</button></div>
+        {detail.conversation.status === "active" && (
+          <div className="real-chat-composer">
+            <textarea value={followUp} onChange={(event) => setFollowUp(event.target.value)} placeholder="Ask a follow-up..." aria-label="Follow-up message" />
+            <button className="secondary-action" type="button" onClick={reload}>Refresh</button>
+            <button className="secondary-action finish-action" type="button" disabled={loading || detail.messages.length < 2} onClick={onFinish}>Finish Task</button>
+            <button className="primary-action send-followup" type="button" disabled={loading || !followUp.trim()} onClick={send}>Send</button>
+          </div>
+        )}
       </section>
-
-      <button className="resize-handle" type="button" onPointerDown={startResize} aria-label="Resize context panel"><span /></button>
-
-      <aside className="context-panel" style={{ width: `${panelWidth}%` }}>
-        <ContextSection title="Sources" count={scenario.sources.length}>
-          {scenario.sources.map((source) => <ContextItem key={source.title} icon={source.type === "document" ? <DocumentIcon /> : <LinkIcon />} title={source.title} meta={source.meta} />)}
+      <aside className="context-panel">
+        <ContextSection title="Sources" count={detail.sources.length}>
+          {detail.sources.map((source) => <ContextItem key={source.id} icon={<DocumentIcon />} title={source.filename} meta={source.status === "failed" ? source.error || "Failed" : `${formatBytes(source.bytes)} · Ready`} />)}
         </ContextSection>
-        <ContextSection title="Skills" count={created ? 2 : 1}>
-          <ContextItem icon={<SquareIcon tone="blue" />} title={scenario.usedSkill} meta="Used Skill" badge="Used" />
-          {created && <ContextItem icon={<SquareIcon tone="violet" />} title={scenario.createdSkill} meta="Created in this task" badge="Created" />}
+        <ContextSection title="Skills" count={detail.conversation.skill_id ? 1 : 0}>
+          {detail.conversation.skill_id
+            ? <ContextItem icon={<SquareIcon tone="blue" />} title={data.skills.find((item) => item.id === detail.conversation.skill_id)?.name || "Active Skill"} meta="Used Skill" badge="Used" />
+            : <p className="context-empty">No Skill used</p>}
         </ContextSection>
-        <ContextSection title="Knowledge" count={scenario.knowledge.length}>
-          {scenario.knowledge.map((item) => <ContextItem key={item.title} icon={<TriangleIcon />} title={item.title} meta={item.meta} />)}
+        <ContextSection title="Knowledge" count={memories.length}>
+          {memories.map((memory) => <ContextItem key={memory.id} icon={<TriangleIcon />} title={memory.statement} meta={`${memory.scope} · ${memory.category}`} />)}
         </ContextSection>
       </aside>
     </main>
   );
 }
 
-function AssistantMark() {
-  return <span className="assistant-mark" aria-label="Humanify">H</span>;
+function Review({ detail, saving, onSave }: { detail: ConversationDetail; saving: boolean; onSave: (draft: ReviewDraft, decisions: { skill: boolean; memories: boolean[] }) => Promise<void> }) {
+  const [draft, setDraft] = useState<ReviewDraft>(() => structuredClone(detail.review!));
+  const [skillApproved, setSkillApproved] = useState(Boolean(draft.skillRecommended && draft.skill));
+  const [memoryApproved, setMemoryApproved] = useState(draft.memories.map(() => true));
+  const updateMemory = (index: number, patch: Partial<MemoryDraft>) => setDraft((current) => ({
+    ...current,
+    memories: current.memories.map((memory, itemIndex) => itemIndex === index ? { ...memory, ...patch } : memory),
+  }));
+  return (
+    <main className="review-page page-scroll">
+      <div className="review-shell">
+        <PageHeading eyebrow="Task reflection" title="Review What Humanify Learned" subtitle="Nothing becomes reusable knowledge until you approve it." />
+        <section className="review-card">
+          <div className="review-card-heading">
+            <span><SquareIcon tone="violet" /><strong>Skill draft</strong></span>
+            <label className="approval-toggle"><input type="checkbox" checked={skillApproved} disabled={!draft.skill} onChange={(event) => setSkillApproved(event.target.checked)} />Approve Skill</label>
+          </div>
+          <p className="review-reason">{draft.skillReason}</p>
+          {draft.skill ? (
+            <div className={`draft-editor ${!skillApproved ? "rejected" : ""}`}>
+              <label>Name<input value={draft.skill.name} onChange={(event) => setDraft({ ...draft, skill: { ...draft.skill!, name: event.target.value } })} /></label>
+              <label>Purpose<textarea value={draft.skill.purpose} onChange={(event) => setDraft({ ...draft, skill: { ...draft.skill!, purpose: event.target.value } })} /></label>
+              <DraftList title="Workflow" items={draft.skill.steps} />
+              <DraftList title="Quality checks" items={draft.skill.qualityChecks} />
+              <p className="privacy-note">Client names, facts, and source content are removed before this Skill is saved or exported.</p>
+            </div>
+          ) : <div className="empty-review">No reusable workflow was identified.</div>}
+        </section>
+        <section className="review-card">
+          <div className="review-card-heading"><span><TriangleIcon /><strong>Memory candidates</strong></span><small>{draft.memories.length} found</small></div>
+          {draft.memories.length === 0 && <div className="empty-review">No durable, evidence-backed memory was identified.</div>}
+          <div className="memory-draft-list">
+            {draft.memories.map((memory, index) => (
+              <article className={`memory-draft ${!memoryApproved[index] ? "rejected" : ""}`} key={`${memory.statement}-${index}`}>
+                <div className="memory-controls">
+                  <label><input type="checkbox" checked={memoryApproved[index]} onChange={(event) => setMemoryApproved(memoryApproved.map((value, itemIndex) => itemIndex === index ? event.target.checked : value))} />Approve</label>
+                  <select value={memory.scope} onChange={(event) => updateMemory(index, { scope: event.target.value as MemoryDraft["scope"] })}>
+                    {detail.conversation.scope === "internal" ? <option value="company">Company</option> : <><option value="account">Account</option><option value="project">Project</option></>}
+                  </select>
+                  <input value={memory.category} aria-label="Memory category" onChange={(event) => updateMemory(index, { category: event.target.value })} />
+                  <span>{memory.confidence}% confidence</span>
+                </div>
+                <textarea value={memory.statement} onChange={(event) => updateMemory(index, { statement: event.target.value })} />
+                <details><summary>View evidence</summary><p><strong>{memory.evidence.locator}</strong></p><blockquote>{memory.evidence.quote}</blockquote></details>
+              </article>
+            ))}
+          </div>
+        </section>
+        <div className="review-actions"><button className="primary-action" type="button" disabled={saving} onClick={() => onSave(draft, { skill: skillApproved, memories: memoryApproved })}>{saving ? "Saving…" : "Confirm and complete task"}</button></div>
+      </div>
+    </main>
+  );
 }
 
-function ConfirmationRow({ label, value, delay }: { label: string; value: string; delay: number }) {
-  return (
-    <div className="confirmation-row" style={{ animationDelay: `${delay * 160}ms` }}>
-      <span><small>{label}</small><strong>{value}</strong></span><span className="checkmark">✓</span>
-    </div>
-  );
+function DraftList({ title, items }: { title: string; items: string[] }) {
+  return <div className="draft-list"><strong>{title}</strong><ol>{items.map((item) => <li key={item}>{item}</li>)}</ol></div>;
 }
 
 function ContextSection({ title, count, children }: { title: string; count: number; children: React.ReactNode }) {
@@ -507,216 +310,247 @@ function ContextSection({ title, count, children }: { title: string; count: numb
 }
 
 function ContextItem({ icon, title, meta, badge }: { icon: React.ReactNode; title: string; meta: string; badge?: string }) {
-  return <button className="context-item" type="button"><span className="context-item-icon">{icon}</span><span><strong>{title}</strong><small>{meta}</small></span>{badge && <em className={`mini-badge ${badge.toLowerCase()}`}>{badge}</em>}</button>;
+  return <div className="context-item"><span className="context-item-icon">{icon}</span><span><strong>{title}</strong><small>{meta}</small></span>{badge && <em className={`mini-badge ${badge.toLowerCase()}`}>{badge}</em>}</div>;
 }
 
-function MyDashboard() {
-  const [usageOpen, setUsageOpen] = useState<"chats" | "skills" | null>(null);
-  const heatmap = useMemo(() => Array.from({ length: 371 }, (_, index) => {
-    const signal = (index * 17 + index * index * 3) % 29;
-    return signal > 23 ? 4 : signal > 18 ? 3 : signal > 13 ? 2 : signal > 8 ? 1 : 0;
-  }), []);
+function AssistantMark() {
+  return <span className="assistant-mark" aria-label="Humanify">H</span>;
+}
 
+function Dashboard({ data }: { data: Bootstrap }) {
+  const [usageOpen, setUsageOpen] = useState<"chats" | "skills" | null>(null);
+  const totals = useMemo(() => data.usage.reduce((result, row) => ({ ...result, [row.category]: (result[row.category] || 0) + Number(row.total) }), { chats: 0, skills: 0 } as Record<string, number>), [data.usage]);
+  const total = totals.chats + totals.skills;
+  const days = useMemo(() => {
+    const map = new Map(data.usage.map((row) => [row.day, Number(row.total)]));
+    return Array.from({ length: 371 }, (_, index) => {
+      const date = new Date(); date.setDate(date.getDate() - (370 - index));
+      const key = date.toISOString().slice(0, 10);
+      const value = map.get(key) || 0;
+      return { key, value, level: value === 0 ? 0 : Math.min(4, Math.ceil(Math.log10(value + 1))) };
+    });
+  }, [data.usage]);
   return (
     <main className="dashboard-page page-scroll">
       <PageHeading eyebrow="Personal performance" title="My Dashboard" subtitle="See how your work, Skills, and knowledge compound over time." />
       <section className="usage-card">
         <div className="usage-summary">
-          <span className="section-label">Token Usage</span>
-          <div className="total-metric"><small>Total</small><strong>15.2K</strong><em>+12% this month</em></div>
-          <button className={usageOpen === "chats" ? "active" : ""} type="button" onClick={() => setUsageOpen(usageOpen === "chats" ? null : "chats")}><CircleIcon /><span>Chats</span><strong>10.4K</strong><span className="row-caret">⌄</span></button>
-          <button className={usageOpen === "skills" ? "active" : ""} type="button" onClick={() => setUsageOpen(usageOpen === "skills" ? null : "skills")}><SquareIcon tone="violet" /><span>Skills</span><strong>4.8K</strong><span className="row-caret">⌄</span></button>
-          {usageOpen && <UsageBreakdown type={usageOpen} />}
+          <span className="section-label">Token Usage</span><small>Total</small><strong className="usage-total">{formatTokens(total)}</strong>
+          <button className={usageOpen === "chats" ? "active" : ""} type="button" onClick={() => setUsageOpen(usageOpen === "chats" ? null : "chats")}><CircleIcon /><span>Chats</span><strong>{formatTokens(totals.chats)}</strong><span>⌄</span></button>
+          <button className={usageOpen === "skills" ? "active" : ""} type="button" onClick={() => setUsageOpen(usageOpen === "skills" ? null : "skills")}><SquareIcon tone="violet" /><span>Skills</span><strong>{formatTokens(totals.skills)}</strong><span>⌄</span></button>
+          {usageOpen && <div className="usage-breakdown"><p>Usage by day</p>{data.usage.filter((row) => row.category === usageOpen).slice(-6).map((row) => <div key={`${row.day}-${row.category}`}><span>{row.day}</span><strong>{formatTokens(Number(row.total))}</strong></div>)}</div>}
         </div>
-        <div className="heatmap-wrap">
-          <div className="heatmap-title"><div><strong>Daily activity</strong><span>Jul 2025 – Jul 2026</span></div><span className="live-label"><i /> Active</span></div>
-          <div className="heatmap-scroll">
-            <div className="month-labels"><span>Jul</span><span>Sep</span><span>Nov</span><span>Jan</span><span>Mar</span><span>May</span><span>Jul</span></div>
-            <div className="heatmap-body"><div className="day-labels"><span>Mon</span><span>Wed</span><span>Fri</span></div><div className="heatmap-grid">{heatmap.map((level, index) => <span key={index} className={`level-${level}`} title={`${level ? level * 380 : 0} tokens on day ${index + 1}`} />)}</div></div>
-          </div>
-          <div className="heatmap-footer"><span>Token activity over the past year</span><span className="heatmap-legend">Less <i className="level-0" /><i className="level-1" /><i className="level-2" /><i className="level-3" /><i className="level-4" /> More</span></div>
-        </div>
+        <div className="heatmap"><div className="heatmap-grid">{days.map((day) => <span key={day.key} className={`level-${day.level}`} title={`${formatTokens(day.value)} tokens on ${day.key}`} />)}</div><div className="heatmap-footer"><span>Token activity over the past year</span><span>Less&nbsp; ■ ■ ■ ■ ■ &nbsp;More</span></div></div>
       </section>
-      <section className="asset-grid">
-        <AssetColumn title="Skills" count="12" items={["Financial Slide Maker", "Client Report Analyzer", "Data Storyteller", "Executive Summary Writer"]} icon="square" />
-        <AssetColumn title="Knowledge" count="8" items={["Client Financial Context", "Presentation Preferences", "Market Positioning", "Northstar Brand Voice"]} icon="triangle" />
-        <AssetColumn title="Sources" count="24" items={["Financial Report.docx", "Brand Guidelines.pdf", "Northstar Investor Brief", "Market Data Portal"]} icon="source" />
-      </section>
-    </main>
-  );
-}
-
-function UsageBreakdown({ type }: { type: "chats" | "skills" }) {
-  const rows = type === "chats" ? [["Finance review deck", "4.1K"], ["Q2 customer growth", "3.6K"], ["Client briefing", "2.7K"]] : [["Financial Slide Maker", "2.1K"], ["Report Analyzer", "1.6K"], ["Data Storyteller", "1.1K"]];
-  return <div className="usage-breakdown"><p>Usage by {type === "chats" ? "Chat" : "Skill"}</p>{rows.map(([name, value]) => <div key={name}><span>{name}</span><strong>{value}</strong></div>)}</div>;
-}
-
-function PageHeading({ eyebrow, title, subtitle, action }: { eyebrow: string; title: string; subtitle: string; action?: React.ReactNode }) {
-  return <header className="page-heading"><div><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{subtitle}</p></div>{action}</header>;
-}
-
-function AssetColumn({ title, count, items, icon }: { title: string; count: string; items: string[]; icon: "square" | "triangle" | "source" }) {
-  return (
-    <div className="asset-column">
-      <div className="asset-heading"><h2>{title}</h2><span>{count}</span></div>
-      <div>{items.map((item, index) => <button type="button" key={item}>{icon === "square" ? <SquareIcon tone="violet" /> : icon === "triangle" ? <TriangleIcon /> : item.includes(".") ? <DocumentIcon /> : <LinkIcon />}<span>{item}</span><em>↗</em></button>)}</div>
-      <button className="view-all" type="button">View all {title.toLowerCase()} <span>→</span></button>
-    </div>
-  );
-}
-
-function TeamDashboard() {
-  const [range, setRange] = useState("This Month");
-  const [query, setQuery] = useState("");
-  const [team, setTeam] = useState("All Teams");
-  const [department, setDepartment] = useState("All Departments");
-  const [knowledgeQuery, setKnowledgeQuery] = useState("");
-  const [sourceQuery, setSourceQuery] = useState("");
-  const [expandedKnowledge, setExpandedKnowledge] = useState<string[]>([]);
-  const multiplier = { Today: 0.08, "This Week": 0.32, "This Month": 1, "This Year": 7.8 }[range] || 1;
-  const filteredPeople = people.filter((person) => person.name.toLowerCase().includes(query.toLowerCase()) && (team === "All Teams" || person.team === team) && (department === "All Departments" || person.department === department));
-  const totalTokens = filteredPeople.reduce((sum, person) => sum + person.tokens, 0) * multiplier;
-  const totalSkills = Math.round(filteredPeople.reduce((sum, person) => sum + person.skills, 0) * Math.min(1, multiplier));
-
-  return (
-    <main className="team-page page-scroll">
-      <PageHeading eyebrow="Organization overview" title="Team Dashboard" subtitle="Understand how your team is using Humanify and building reusable intelligence." action={<select className="range-select" value={range} onChange={(event) => setRange(event.target.value)}><option>Today</option><option>This Week</option><option>This Month</option><option>This Year</option></select>} />
-      <div className="team-layout">
-        <section className="team-usage-panel">
-          <div className="team-metrics"><Metric label="Token Usage" value={formatTokens(Math.round(totalTokens))} accent="blue" /><Metric label="Skills Created" value={String(totalSkills)} accent="violet" /></div>
-          <div className="people-controls"><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search people..." /><select value={team} onChange={(event) => setTeam(event.target.value)}><option>All Teams</option>{[...new Set(people.map((person) => person.team))].map((value) => <option key={value}>{value}</option>)}</select><select value={department} onChange={(event) => setDepartment(event.target.value)}><option>All Departments</option>{[...new Set(people.map((person) => person.department))].map((value) => <option key={value}>{value}</option>)}</select></div>
-          <div className="people-table"><div className="table-head"><span>People</span><span>Token Usage</span><span>Skills Created</span></div>{filteredPeople.map((person) => <button className="person-row" type="button" key={person.name}><span className="person-cell"><InitialsAvatar initials={person.initials} small /><span><strong>{person.name}</strong><small>{person.team}</small></span></span><strong>{formatTokens(Math.round(person.tokens * multiplier))}</strong><strong>{Math.round(person.skills * Math.min(1, multiplier))}</strong></button>)}{filteredPeople.length === 0 && <div className="empty-row">No people match these filters.</div>}</div>
-        </section>
-        <section className="knowledge-panel side-panel"><PanelHeader title="Knowledge" value={knowledgeQuery} onChange={setKnowledgeQuery} placeholder="Search knowledge..." />{knowledgeGroups.map((group) => { const matching = group.items.filter((item) => item.toLowerCase().includes(knowledgeQuery.toLowerCase())); const expanded = expandedKnowledge.includes(group.title); const visible = expanded ? matching : matching.slice(0, 2); return <div className="knowledge-group" key={group.title}><h3>{group.title}</h3>{visible.map((item) => <button type="button" key={item}><TriangleIcon /><span>{item}</span></button>)}{matching.length > 2 && <button className="group-toggle" type="button" onClick={() => setExpandedKnowledge(expanded ? expandedKnowledge.filter((item) => item !== group.title) : [...expandedKnowledge, group.title])}><span>{expanded ? "Show less" : "•••"}</span></button>}</div>; })}</section>
-        <section className="sources-panel side-panel"><PanelHeader title="Sources" value={sourceQuery} onChange={setSourceQuery} placeholder="Search sources..." /><SourceGroup title="Documents" query={sourceQuery} items={["Financial Report.docx", "Brand Guidelines.pdf", "Market Research.xlsx"]} document /><SourceGroup title="Web Links" query={sourceQuery} items={["Client Website", "Industry Report", "Market Data Portal"]} /></section>
+      <div className="asset-columns">
+        <AssetColumn title="Skills" items={data.skills.filter((skill) => skill.owner_id === data.user.id).map((skill) => skill.name)} icon="square" />
+        <AssetColumn title="Knowledge" items={data.memories.map((memory) => memory.statement)} icon="triangle" />
+        <AssetColumn title="Sources" items={data.conversations.map((conversation) => conversation.title)} icon="source" />
       </div>
     </main>
   );
 }
 
-function Metric({ label, value, accent }: { label: string; value: string; accent: string }) {
-  return <div className={`metric-card ${accent}`}><span>{label}</span><small>Total</small><strong>{value}</strong><i /></div>;
-}
-
-function PanelHeader({ title, value, onChange, placeholder }: { title: string; value: string; onChange: (value: string) => void; placeholder: string }) {
-  return <div className="panel-header"><h2>{title}</h2><input value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} /></div>;
-}
-
-function SourceGroup({ title, query, items, document = false }: { title: string; query: string; items: string[]; document?: boolean }) {
-  const filtered = items.filter((item) => item.toLowerCase().includes(query.toLowerCase()));
-  return <div className="source-group"><h3>{title}</h3>{filtered.map((item) => <button type="button" key={item}>{document ? <DocumentIcon /> : <LinkIcon />}<span>{item}</span><em>↗</em></button>)}</div>;
-}
-
-function SkillHub() {
-  const [mySkills, setMySkills] = useState(initialMySkills);
-  const [expanded, setExpanded] = useState<Record<SkillGroup, boolean>>({ local: false, uploaded: false, downloaded: false });
-  const [skillQuery, setSkillQuery] = useState("");
-  const [team, setTeam] = useState("All Teams");
-  const [department, setDepartment] = useState("All Departments");
-  const [confirm, setConfirm] = useState<{ type: "publish" | "remove" | "unpublish"; group: SkillGroup; skill: SkillItem } | null>(null);
-  const [detailSkill, setDetailSkill] = useState<SkillItem | null>(null);
-
-  const performAction = () => {
-    if (!confirm) return;
-    const { type, group, skill } = confirm;
-    if (type === "publish") {
-      setMySkills((current) => ({ ...current, local: current.local.filter((item) => item.id !== skill.id), uploaded: [skill, ...current.uploaded] }));
-    } else {
-      setMySkills((current) => ({ ...current, [group]: current[group].filter((item) => item.id !== skill.id) }));
-    }
-    setConfirm(null);
+function TeamDashboard({ data, refresh }: { data: Bootstrap; refresh: () => Promise<void> }) {
+  const [email, setEmail] = useState("");
+  const [role, setRole] = useState<"employee" | "admin">("employee");
+  const [clientName, setClientName] = useState("");
+  const [projectName, setProjectName] = useState("");
+  const [notice, setNotice] = useState("");
+  const totalTokens = data.people.reduce((sum, person) => sum + Number(person.tokens), 0);
+  const totalSkills = data.people.reduce((sum, person) => sum + Number(person.skills), 0);
+  const invite = async () => {
+    await api("/api/admin/invites", { method: "POST", body: JSON.stringify({ email, role }) });
+    setEmail(""); setNotice("Invitation added. Share the Humanify URL with this person.");
   };
-
-  const downloadSkill = (skill: SkillItem) => {
-    if (mySkills.downloaded.some((item) => item.name === skill.name)) return;
-    setMySkills((current) => ({ ...current, downloaded: [{ ...skill, id: Date.now() }, ...current.downloaded] }));
+  const createClient = async () => {
+    await api("/api/admin/clients", { method: "POST", body: JSON.stringify({ clientName, projectName }) });
+    setClientName(""); setProjectName(""); setNotice("Client and first project created."); await refresh();
   };
+  return (
+    <main className="team-page page-scroll">
+      <PageHeading eyebrow="Organization overview" title="Team Dashboard" subtitle="Support adoption without turning work into surveillance." />
+      {notice && <div className="inline-notice">{notice}</div>}
+      <div className="team-layout">
+        <section className="team-usage-panel">
+          <div className="team-metrics"><Metric label="Token Usage" value={formatTokens(totalTokens)} /><Metric label="Skills Created" value={String(totalSkills)} /></div>
+          <div className="people-table"><div className="table-head"><span>People</span><span>Token Usage</span><span>Skills Created</span></div>{data.people.map((person) => <div className="person-row" key={person.id}><span className="person-cell"><InitialsAvatar name={person.name} small /><span><strong>{person.name}</strong><small>{person.role}</small></span></span><strong>{formatTokens(Number(person.tokens))}</strong><strong>{person.skills}</strong></div>)}</div>
+          <div className="admin-tools">
+            <div><span className="eyebrow">Invite teammate</span><div className="admin-form"><input value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.com" /><select value={role} onChange={(event) => setRole(event.target.value as typeof role)}><option value="employee">Employee</option><option value="admin">Admin</option></select><button type="button" onClick={invite}>Add invite</button></div></div>
+            <div><span className="eyebrow">Create client workspace</span><div className="admin-form"><input value={clientName} onChange={(event) => setClientName(event.target.value)} placeholder="Client name" /><input value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="First project" /><button type="button" onClick={createClient}>Create</button></div></div>
+          </div>
+        </section>
+        <section className="knowledge-panel side-panel"><div className="panel-header"><h2>Knowledge</h2></div><div className="knowledge-group"><h3>Company Knowledge</h3>{data.memories.filter((memory) => memory.scope === "company").map((memory) => <div className="knowledge-row" key={memory.id}><TriangleIcon /><span>{memory.statement}</span></div>)}</div>{data.clients.map((client) => <div className="knowledge-group" key={client.id}><h3>{client.name}</h3>{data.memories.filter((memory) => memory.scope !== "company").slice(0, 3).map((memory) => <div className="knowledge-row" key={`${client.id}-${memory.id}`}><TriangleIcon /><span>{memory.statement}</span></div>)}</div>)}</section>
+        <section className="sources-panel side-panel"><div className="panel-header"><h2>Clients & projects</h2></div>{data.clients.map((client) => <div className="source-group" key={client.id}><h3>{client.name}</h3>{data.projects.filter((project) => project.client_id === client.id).map((project) => <div className="knowledge-row" key={project.id}><CircleIcon /><span>{project.name}</span></div>)}</div>)}</section>
+      </div>
+    </main>
+  );
+}
 
-  const filtered = organizationSkills.filter((skill) => skill.name.toLowerCase().includes(skillQuery.toLowerCase()) && (team === "All Teams" || skill.team === team) && (department === "All Departments" || skill.department === department));
-
+function SkillHub({ data, refresh, onUseSkill }: { data: Bootstrap; refresh: () => Promise<void>; onUseSkill: (skill: Skill) => void }) {
+  const [query, setQuery] = useState("");
+  const [selected, setSelected] = useState<Skill | null>(null);
+  const filtered = data.skills.filter((skill) => skill.name.toLowerCase().includes(query.toLowerCase()));
+  const action = async (skill: Skill, value: "publish" | "unpublish") => {
+    await api(`/api/skills/${skill.id}`, { method: "POST", body: JSON.stringify({ action: value }) }); await refresh();
+  };
   return (
     <main className="skill-hub-page page-scroll">
       <PageHeading eyebrow="Build once, reuse everywhere" title="Skill Hub" subtitle="Manage your Skills and discover proven workflows from across the organization." />
       <div className="skill-hub-layout">
         <section className="skill-library">
-          <div className="section-title"><div><span className="eyebrow">Personal library</span><h2>My Skills</h2></div><span>{Object.values(mySkills).flat().length} total</span></div>
-          <div className="my-skills-grid">{(["local", "uploaded", "downloaded"] as SkillGroup[]).map((group) => <MySkillGroup key={group} group={group} skills={mySkills[group]} expanded={expanded[group]} onToggle={() => setExpanded((current) => ({ ...current, [group]: !current[group] }))} onAction={setConfirm} />)}</div>
-          <div className="organization-heading"><div><span className="eyebrow">Shared by your team</span><h2>Organization Skills</h2></div><span>{organizationSkills.length} available</span></div>
-          <div className="skill-filters"><div className="select-row"><select value={team} onChange={(event) => setTeam(event.target.value)}><option>All Teams</option>{[...new Set(organizationSkills.map((skill) => skill.team))].map((value) => <option key={value}>{value}</option>)}</select><select value={department} onChange={(event) => setDepartment(event.target.value)}><option>All Departments</option>{[...new Set(organizationSkills.map((skill) => skill.department))].map((value) => <option key={value}>{value}</option>)}</select></div><input value={skillQuery} onChange={(event) => setSkillQuery(event.target.value)} placeholder="Search skills..." /></div>
-          <div className="organization-list">{filtered.map((skill) => <button type="button" key={skill.id} onClick={() => setDetailSkill(skill)}><SquareIcon tone="violet" /><span><strong>{skill.name}</strong><small>{skill.team} · {skill.department}</small></span><span className="creator"><InitialsAvatar initials={(skill.creator || "").slice(0, 2).toUpperCase()} small />{skill.creator}</span></button>)}</div>
+          <div className="section-title"><div><span className="eyebrow">Reusable capability</span><h2>Skills</h2></div><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search skills..." /></div>
+          <div className="organization-list">{filtered.map((skill) => <button type="button" key={skill.id} onClick={() => setSelected(skill)}><SquareIcon tone={skill.visibility === "organization" ? "violet" : "neutral"} /><span><strong>{skill.name}</strong><small>{skill.visibility === "organization" ? "Organization Skill" : "Personal Skill"} · {skill.creator}</small></span><span className="creator">{skill.purpose.slice(0, 80)}</span></button>)}{filtered.length === 0 && <div className="empty-row">Complete a useful task to create the first Skill.</div>}</div>
         </section>
-        <aside className="activity-feed"><div className="activity-title"><span className="eyebrow">Latest from your team</span><h2>Recent Activity</h2></div><ActivityCard initials="SB" creator="Sebastian" skill={organizationSkills[0]} description="Creates executive-ready financial presentations from company reports." downloaded={mySkills.downloaded.some((item) => item.name === organizationSkills[0].name)} onDetails={() => setDetailSkill(organizationSkills[0])} onDownload={() => downloadSkill(organizationSkills[0])} /><ActivityCard initials="YR" creator="Youran" skill={organizationSkills[2]} description="Turns scattered market data into a clear, decision-ready research brief." downloaded={mySkills.downloaded.some((item) => item.name === organizationSkills[2].name)} onDetails={() => setDetailSkill(organizationSkills[2])} onDownload={() => downloadSkill(organizationSkills[2])} /></aside>
+        <aside className="activity-feed"><div className="activity-title"><span className="eyebrow">How reuse works</span><h2>One workflow, new context</h2></div><p className="skill-hub-explainer">A Skill stores the general method—not client facts. When you use it, Humanify loads only the knowledge you are authorized to access for the new task.</p></aside>
       </div>
-      {confirm && <ConfirmationModal data={confirm} onCancel={() => setConfirm(null)} onConfirm={performAction} />}
-      {detailSkill && <SkillDetailModal skill={detailSkill} onClose={() => setDetailSkill(null)} onDownload={() => { downloadSkill(detailSkill); setDetailSkill(null); }} downloaded={mySkills.downloaded.some((item) => item.name === detailSkill.name)} />}
+      {selected && <div className="modal-backdrop" onMouseDown={() => setSelected(null)}><div className="modal skill-detail-modal" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" type="button" onClick={() => setSelected(null)}>×</button><SquareIcon tone="violet" /><h2>{selected.name}</h2><p>{selected.purpose}</p><div className="detail-meta"><span><small>Created by</small><strong>{selected.creator}</strong></span><span><small>Visibility</small><strong>{selected.visibility}</strong></span></div><div className="modal-actions"><button className="primary-action" type="button" onClick={() => onUseSkill(selected)}>Use Skill</button><a className="secondary-action link-action" href={`/api/skills/${selected.id}`}>Export SKILL.md</a>{selected.owner_id === data.user.id && <button className="secondary-action" type="button" onClick={() => action(selected, selected.visibility === "organization" ? "unpublish" : "publish")}>{selected.visibility === "organization" ? "Unpublish" : "Publish"}</button>}</div></div></div>}
     </main>
   );
 }
 
-function MySkillGroup({ group, skills, expanded, onToggle, onAction }: { group: SkillGroup; skills: SkillItem[]; expanded: boolean; onToggle: () => void; onAction: (data: { type: "publish" | "remove" | "unpublish"; group: SkillGroup; skill: SkillItem }) => void }) {
-  const label = group[0].toUpperCase() + group.slice(1);
-  const visible = expanded ? skills : skills.slice(0, 2);
-  return <div className="my-skill-group"><div className="group-heading"><h3>{label}</h3><span>{skills.length}</span></div>{visible.map((skill) => <div className="my-skill-row" key={skill.id}><SquareIcon tone={group === "local" ? "neutral" : group === "uploaded" ? "violet" : "blue"} /><span title={skill.name}>{skill.name}</span><div className="skill-actions">{group === "local" && <IconButton label="Publish to Organization" onClick={() => onAction({ type: "publish", group, skill })}>↑</IconButton>}<IconButton label={group === "uploaded" ? "Unpublish Skill" : "Remove Skill"} onClick={() => onAction({ type: group === "uploaded" ? "unpublish" : "remove", group, skill })}>×</IconButton></div></div>)}{skills.length > 2 && <button className="skill-group-toggle" type="button" onClick={onToggle}>{expanded ? "Show less" : "•••"}</button>}</div>;
+function PageHeading({ eyebrow, title, subtitle }: { eyebrow: string; title: string; subtitle: string }) {
+  return <header className="page-heading"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{subtitle}</p></header>;
 }
 
-function ActivityCard({ initials, creator, skill, description, downloaded, onDetails, onDownload }: { initials: string; creator: string; skill: SkillItem; description: string; downloaded: boolean; onDetails: () => void; onDownload: () => void }) {
-  return <article className="activity-card"><div className="activity-person"><InitialsAvatar initials={initials} /><p><strong>{creator}</strong> uploaded a new Skill.<small>2 hours ago</small></p></div><div className="activity-skill-card"><SquareIcon tone="violet" /><span><strong>{skill.name}</strong><p>{description}</p></span></div><div className="activity-actions"><button type="button" onClick={onDetails}>View Details <span>→</span></button><button className={downloaded ? "downloaded" : ""} type="button" onClick={onDownload} disabled={downloaded}>{downloaded ? "Downloaded" : "Download"} <span>{downloaded ? "✓" : "↓"}</span></button></div></article>;
+function AssetColumn({ title, items, icon }: { title: string; items: string[]; icon: "square" | "triangle" | "source" }) {
+  return <section className="asset-column"><div className="asset-heading"><h2>{title}</h2><span>{items.length}</span></div>{items.slice(0, 8).map((item, index) => <div className="asset-row" key={`${item}-${index}`}>{icon === "square" ? <SquareIcon /> : icon === "triangle" ? <TriangleIcon /> : <DocumentIcon />}<span>{item}</span></div>)}</section>;
 }
 
-function ConfirmationModal({ data, onCancel, onConfirm }: { data: { type: "publish" | "remove" | "unpublish"; skill: SkillItem }; onCancel: () => void; onConfirm: () => void }) {
-  const copy = data.type === "publish" ? { title: "Publish Skill?", body: "This Skill will become available to everyone in your organization.", action: "Publish" } : data.type === "unpublish" ? { title: "Unpublish Skill?", body: "This Skill will no longer be available to other members of your organization.", action: "Unpublish" } : { title: "Remove Skill?", body: "Are you sure you want to remove this Skill from your library?", action: "Remove" };
-  return <div className="modal-backdrop" role="presentation" onMouseDown={onCancel}><div className="modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title" onMouseDown={(event) => event.stopPropagation()}><span className="modal-icon">{data.type === "publish" ? "↑" : "!"}</span><h2 id="confirm-title">{copy.title}</h2><p><strong>{data.skill.name}</strong></p><p>{copy.body}</p><div className="modal-actions"><button className="secondary-action" type="button" onClick={onCancel}>Cancel</button><button className="primary-action" type="button" onClick={onConfirm}>{copy.action}</button></div></div></div>;
+function Metric({ label, value }: { label: string; value: string }) {
+  return <div className="metric"><span>{label}</span><small>Total</small><strong>{value}</strong></div>;
 }
 
-function SkillDetailModal({ skill, onClose, onDownload, downloaded }: { skill: SkillItem; onClose: () => void; onDownload: () => void; downloaded: boolean }) {
-  return <div className="modal-backdrop" role="presentation" onMouseDown={onClose}><div className="modal skill-detail-modal" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" type="button" onClick={onClose} aria-label="Close">×</button><span className="eyebrow">Skill Details</span><SquareIcon tone="violet" /><h2>{skill.name}</h2><p>Transforms a repeatable team workflow into clear, reliable output with the right context and review steps built in.</p><div className="detail-meta"><span><small>Created by</small><strong>{skill.creator || "Yi Wu"}</strong></span><span><small>Team</small><strong>{skill.team || "Advisory"}</strong></span></div><button className="primary-action full-action" type="button" onClick={onDownload} disabled={downloaded}>{downloaded ? "Downloaded" : "Download Skill"}</button></div></div>;
+function formatBytes(value: number) {
+  return value > 1024 * 1024 ? `${(value / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(value / 1024))} KB`;
 }
 
-function Toast({ message }: { message: string }) {
-  return <div className="toast"><span>i</span>{message}</div>;
+function SignIn({ message }: { message?: string }) {
+  return <main className="signin-page"><div className="signin-card"><span className="assistant-mark">H</span><h1>Welcome to Humanify</h1><p>{message || "Use your invited Google account to continue."}</p><a className="primary-action link-action" href="/api/auth/google/start">Continue with Google</a></div></main>;
 }
 
 export function HumanifyApp() {
+  const [data, setData] = useState<Bootstrap | null>(null);
   const [page, setPage] = useState<Page>("home");
-  const [role, setRole] = useState<Role>("employee");
-  const [chatPrompt, setChatPrompt] = useState("Based on this financial report, create a presentation for today's meeting.");
-  const [chatAttached, setChatAttached] = useState(true);
-  const [scenarioId, setScenarioId] = useState<ScenarioId>("finance");
-  const [demoKey, setDemoKey] = useState(0);
-  const [demo, setDemo] = useState(true);
-  const [toast, setToast] = useState("");
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<ConversationDetail | null>(null);
+  const [startingSkill, setStartingSkill] = useState<Skill | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [streamingText, setStreamingText] = useState("");
 
-  const notify = (message: string) => {
-    setToast(message);
-    window.setTimeout(() => setToast(""), 2600);
+  const refresh = useCallback(async () => {
+    try {
+      const next = await api<Bootstrap>("/api/bootstrap");
+      setData(next); setAuthError(""); setError("");
+    } catch (nextError) {
+      const message = (nextError as Error).message;
+      if (/auth/i.test(message)) setAuthError(message); else setError(message);
+    }
+  }, []);
+
+  const loadConversation = useCallback(async (id: string) => {
+    const next = await api<ConversationDetail>(`/api/conversations/${id}`);
+    setConversationId(id); setDetail(next);
+    setPage(next.conversation.status === "review_pending" ? "review" : "chat");
+  }, []);
+
+  useEffect(() => { refresh(); }, [refresh]);
+
+  const startTask = async (value: { scope: Scope; clientId?: string; projectId?: string; prompt: string; files: File[]; skillId?: string }) => {
+    setBusy(true); setError("");
+    try {
+      const created = await api<{ id: string }>("/api/conversations", {
+        method: "POST",
+        body: JSON.stringify({ ...value, title: value.prompt.slice(0, 72) }),
+      });
+      if (value.files.length) {
+        const form = new FormData(); value.files.forEach((file) => form.append("files", file));
+        await api(`/api/conversations/${created.id}/sources`, { method: "POST", body: form });
+      }
+      await sendMessageRequest(created.id, value.prompt);
+      setStartingSkill(null); await refresh(); await loadConversation(created.id);
+    } catch (nextError) { setError((nextError as Error).message); throw nextError; } finally { setBusy(false); }
   };
 
-  const navigate = (next: Page) => setPage(next);
-  const startNewChat = () => { setChatPrompt(""); setChatAttached(false); setDemo(false); setDemoKey((value) => value + 1); setPage("home"); };
-  const send = (prompt: string, attached: boolean) => { setScenarioId("finance"); setChatPrompt(prompt); setChatAttached(attached); setDemo(false); setDemoKey((value) => value + 1); setPage("chat"); };
-  const runDemo = () => { setScenarioId("finance"); setChatPrompt(chatScenarios.finance.prompt); setChatAttached(true); setDemo(true); setDemoKey((value) => value + 1); setPage("chat"); };
-  const openChat = (chat: string) => {
-    const nextScenario = chatScenarioByTitle[chat] || "finance";
-    const scenario = chatScenarios[nextScenario];
-    setScenarioId(nextScenario);
-    setChatPrompt(scenario.prompt);
-    setChatAttached(Boolean(scenario.attachment));
-    setDemo(false);
-    setDemoKey((value) => value + 1);
-    setPage("chat");
+  const runDemo = async () => {
+    if (!data) return;
+    const northstar = data.clients.find((client) => client.name === "Northstar Capital") || data.clients[0];
+    const project = data.projects.find((item) => item.client_id === northstar?.id);
+    if (!northstar || !project) { setError("An Admin must create a client and project before running the client demo."); return; }
+    const files: File[] = [];
+    for (const path of ["/demo/northstar-quarterly-report.pdf", "/demo/northstar-financials.xlsx"]) {
+      const response = await fetch(path);
+      if (response.ok) files.push(new File([await response.blob()], path.split("/").pop()!, { type: response.headers.get("content-type") || "" }));
+    }
+    await startTask({ scope: "client", clientId: northstar.id, projectId: project.id, prompt: financePrompt, files });
   };
-  const changeRole = (next: Role) => { setRole(next); setPage(next === "employee" ? "my-dashboard" : "team-dashboard"); };
+
+  const message = async (content: string) => {
+    if (!conversationId) return; setBusy(true);
+    try { await sendMessageRequest(conversationId, content, setStreamingText); await loadConversation(conversationId); await refresh(); }
+    catch (nextError) { setError((nextError as Error).message); } finally { setBusy(false); }
+  };
+
+  const finish = async () => {
+    if (!conversationId) return; setBusy(true);
+    try { await api(`/api/conversations/${conversationId}/finish`, { method: "POST" }); await loadConversation(conversationId); await refresh(); }
+    catch (nextError) { setError((nextError as Error).message); } finally { setBusy(false); }
+  };
+
+  const saveReview = async (draft: ReviewDraft, decisions: { skill: boolean; memories: boolean[] }) => {
+    if (!conversationId) return; setBusy(true);
+    try {
+      await api(`/api/conversations/${conversationId}/review`, {
+        method: "POST",
+        body: JSON.stringify({
+          draftId: draft.id,
+          skill: { decision: decisions.skill ? "approve" : "reject", value: draft.skill },
+          memories: draft.memories.map((memory, index) => ({ decision: decisions.memories[index] ? "approve" : "reject", value: memory })),
+        }),
+      });
+      await refresh(); await loadConversation(conversationId); setPage("chat");
+    } catch (nextError) { setError((nextError as Error).message); } finally { setBusy(false); }
+  };
+
+  if (authError) return <SignIn message={authError} />;
+  if (!data) return <main className="loading-page"><span className="spinner" /><p>{error || "Opening Humanify..."}</p></main>;
   return (
     <div className="app-shell">
-      <Sidebar page={page} role={role} onNavigate={navigate} onNewChat={startNewChat} onRoleChange={changeRole} onSkillSelect={(skill) => notify(`${skill} is currently in development.`)} onChatSelect={openChat} />
+      <Sidebar data={data} page={page} navigate={setPage} newTask={() => { setStartingSkill(null); setPage("home"); }} openConversation={loadConversation} />
       <div className="content-shell">
-        {page === "home" && <MainPage onSend={send} onDemo={runDemo} onPlaceholder={(label) => notify(`${label} is ready for the next prototype phase.`)} />}
-        {page === "chat" && <ChatPage key={demoKey} prompt={chatPrompt} demo={demo} attached={chatAttached} scenario={chatScenarios[scenarioId]} />}
-        {page === "my-dashboard" && <MyDashboard />}
-        {page === "team-dashboard" && <TeamDashboard />}
-        {page === "skill-hub" && <SkillHub />}
+        {error && <div className="global-error"><span>!</span>{error}<button type="button" onClick={() => setError("")}>×</button></div>}
+        {page === "home" && <Home data={data} startingSkill={startingSkill} onStart={startTask} onDemo={runDemo} />}
+        {page === "chat" && detail && <Chat detail={detail} data={data} loading={busy} streamingText={streamingText} onMessage={message} onFinish={finish} reload={() => loadConversation(detail.conversation.id)} />}
+        {page === "review" && detail?.review && <Review detail={detail} saving={busy} onSave={saveReview} />}
+        {page === "my-dashboard" && <Dashboard data={data} />}
+        {page === "team-dashboard" && data.user.role === "admin" && <TeamDashboard data={data} refresh={refresh} />}
+        {page === "skill-hub" && <SkillHub data={data} refresh={refresh} onUseSkill={(skill) => { setStartingSkill(skill); setPage("home"); }} />}
       </div>
-      {toast && <Toast message={toast} />}
     </div>
   );
+}
+
+async function sendMessageRequest(conversationId: string, content: string, onDelta?: (value: string) => void) {
+  const response = await fetch(`/api/conversations/${conversationId}/messages`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ content }),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as Record<string, string>;
+    throw new Error(payload.error || `Request failed (${response.status}).`);
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let accumulated = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    accumulated += decoder.decode(value, { stream: true });
+    onDelta?.(accumulated);
+  }
+  onDelta?.("");
 }

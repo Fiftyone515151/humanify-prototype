@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { File } from "node:buffer";
+import fs from "node:fs";
+import test from "node:test";
+import { ReflectionSchema } from "../lib/contracts";
+import { extractSource, validateUpload } from "../lib/files";
+import { renderSkillMarkdown, sanitizeSkill } from "../lib/skills";
+
+test("accepts and extracts the general text formats", async () => {
+  const text = new File(["Audience: leadership\nGoal: approve the launch"], "brief.md", { type: "text/markdown" });
+  validateUpload(text as unknown as globalThis.File);
+  const result = await extractSource(text as unknown as globalThis.File);
+  assert.match(result.text, /approve the launch/);
+  assert.ok(result.evidence.length > 0);
+});
+
+test("extracts the synthetic PDF and XLSX fixtures", async () => {
+  for (const [name, type] of [
+    ["northstar-quarterly-report.pdf", "application/pdf"],
+    ["northstar-financials.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ]) {
+    const bytes = fs.readFileSync(new URL(`../public/demo/${name}`, import.meta.url));
+    const file = new File([bytes], name, { type });
+    const result = await extractSource(file as unknown as globalThis.File);
+    assert.ok(result.text.length > 100);
+    assert.ok(result.evidence.length > 0);
+  }
+});
+
+test("one reflection contract supports unrelated tasks", () => {
+  for (const name of ["Financial Review", "Brand Brief", "Client Meeting Summary"]) {
+    const parsed = ReflectionSchema.parse({
+      skillRecommended: true,
+      skillReason: "The workflow can be repeated with new inputs.",
+      skill: {
+        name,
+        purpose: "Produce a useful work output from authorized context.",
+        whenToUse: ["When the task repeats"],
+        inputs: [{ name: "Source", type: "file", required: true }],
+        clarificationQuestions: ["Who is the audience?"],
+        steps: ["Review inputs", "Create output"],
+        contextRequirements: [],
+        approvalPoints: ["Human review"],
+        outputContract: ["Markdown"],
+        qualityChecks: ["Evidence is supported"],
+      },
+      memories: [],
+    });
+    assert.equal(parsed.skill?.name, name);
+  }
+});
+
+test("Skill export removes client identity", () => {
+  const sanitized = sanitizeSkill({
+    name: "Northstar Capital Reporting",
+    purpose: "Summarize the Northstar Advisory project.",
+    steps: ["Read Northstar Capital files"],
+  }, { client_name: "Northstar Capital", project_name: "Northstar Advisory" });
+  const markdown = renderSkillMarkdown(sanitized);
+  assert.doesNotMatch(markdown, /Northstar/);
+  assert.match(markdown, /\[authorized client\]/);
+});

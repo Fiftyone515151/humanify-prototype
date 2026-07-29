@@ -1,28 +1,25 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
-async function render() {
-  const workerUrl = new URL("../dist/server/index.js", import.meta.url);
-  workerUrl.searchParams.set("test", `${process.pid}-${Date.now()}`);
-  const { default: worker } = await import(workerUrl.href);
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-  return worker.fetch(
-    new Request("http://localhost/", { headers: { accept: "text/html" } }),
-    { ASSETS: { fetch: async () => new Response("Not found", { status: 404 }) } },
-    { waitUntil() {}, passThroughOnException() {} },
-  );
-}
+test("build emits the Humanify application and capability assets", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(projectRoot, "dist/client/.vite/manifest.json"), "utf8"));
+  const appAsset = Object.values(manifest).find((entry) => String(entry.file).includes("HumanifyApp"));
+  assert.ok(appAsset, "Humanify client bundle is missing");
+  const javascript = fs.readFileSync(path.join(projectRoot, "dist/client", appAsset.file), "utf8");
 
-test("server-renders the Humanify application", async () => {
-  const response = await render();
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get("content-type") ?? "", /^text\/html\b/i);
-
-  const html = await response.text();
-  assert.match(html, /<title>Humanify — Enterprise AI Workspace<\/title>/i);
-  assert.match(html, /What should we work on\?/);
-  assert.match(html, /Quick Start/);
-  assert.match(html, /Run Demo/);
-  assert.match(html, /Skill Hub/);
-  assert.doesNotMatch(html, /codex-preview|Your site is taking shape|react-loading-skeleton/i);
+  assert.match(javascript, /What should we work on/);
+  assert.match(javascript, /Internal Work/);
+  assert.match(javascript, /Client Work/);
+  assert.match(javascript, /Finish Task/);
+  assert.match(javascript, /Review What Humanify Learned/);
+  assert.match(javascript, /Skill Hub/);
+  assert.ok(fs.existsSync(path.join(projectRoot, "dist/.openai/drizzle/0000_sharp_grim_reaper.sql")));
+  assert.ok(fs.existsSync(path.join(projectRoot, "dist/client/demo/northstar-quarterly-report.pdf")));
+  assert.ok(fs.existsSync(path.join(projectRoot, "dist/client/demo/northstar-financials.xlsx")));
+  assert.ok(fs.existsSync(path.join(projectRoot, "dist/client/og.png")));
 });

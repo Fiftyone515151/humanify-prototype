@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { headers } from "next/headers";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -12,11 +13,21 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-export const metadata: Metadata = {
-  title: "Humanify — Enterprise AI Workspace",
-  description:
-    "Turn team knowledge and repeatable work into reusable AI skills.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const requestHeaders = await headers();
+  const host = requestHeaders.get("x-forwarded-host") || requestHeaders.get("host") || "humanify.local";
+  const protocol = requestHeaders.get("x-forwarded-proto") || (host.includes("localhost") ? "http" : "https");
+  const origin = `${protocol}://${host}`;
+  const title = "Humanify — Turn work into reusable capability";
+  const description = "A general AI workspace that tracks token usage and turns successful work into governed Skills and organizational memory.";
+  return {
+    metadataBase: new URL(origin),
+    title,
+    description,
+    openGraph: { title, description, type: "website", images: [{ url: "/og.png", width: 1792, height: 907, alt: "Humanify turns work into reusable capability" }] },
+    twitter: { card: "summary_large_image", title, description, images: ["/og.png"] },
+  };
+}
 
 export default function RootLayout({
   children,

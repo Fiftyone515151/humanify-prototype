@@ -31,4 +31,7 @@ npm run build
 npm test
 ```
 
-The complete product and interaction specification is available in `HUMANIFY_FRONTEND_SPEC.md`.
+Additional documentation:
+
+- `HUMANIFY_PRODUCT_OVERVIEW.md`: detailed product definition, target users, workflow, features, and value proposition
+- `HUMANIFY_FRONTEND_SPEC.md`: complete interface and interaction specification
