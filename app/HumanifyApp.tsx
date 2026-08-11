@@ -188,8 +188,8 @@ function Sidebar({ data, page, navigate, newTask, openConversation, signOut }: {
   );
 }
 
-function Home({ data, startingSkill, onStart, onCreateSkill, onManageKnowledge, onReplayTour }: {
-  data: Bootstrap; startingSkill: Skill | null;
+function Home({ data, startingSkill, initialPrompt, onStart, onCreateSkill, onManageKnowledge, onReplayTour }: {
+  data: Bootstrap; startingSkill: Skill | null; initialPrompt?: string;
   onStart: (value: { scope: Scope; clientId?: string; projectId?: string; prompt: string; files: File[]; skillId?: string }) => Promise<void>;
   onCreateSkill: () => void;
   onManageKnowledge: (view: KnowledgeView) => void;
@@ -199,7 +199,7 @@ function Home({ data, startingSkill, onStart, onCreateSkill, onManageKnowledge, 
   const [clientId, setClientId] = useState(data.clients[0]?.id || "");
   const availableProjects = data.projects.filter((project) => project.client_id === clientId);
   const [projectId, setProjectId] = useState(availableProjects[0]?.id || "");
-  const [prompt, setPrompt] = useState(startingSkill ? `Use ${startingSkill.name} to help me with this task.` : "");
+  const [prompt, setPrompt] = useState(initialPrompt || (startingSkill ? `Use ${startingSkill.name} to help me with this task.` : ""));
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const submit = async () => {
@@ -397,7 +397,7 @@ function Chat({ detail, data, loading, streamingText, onMessage, onFinish, reloa
             return <div className="assistant-block" key={message.id}><AssistantMark /><div className="assistant-content"><MarkdownContent content={message.content} /></div></div>;
           })}
           {streamingText && <div className="assistant-block"><AssistantMark /><div className="assistant-content"><MarkdownContent content={streamingText} /></div></div>}
-          {loading && !streamingText && <div className="generation-line"><span className="spinner" /> Humanify is working...</div>}
+          {loading && !streamingText && <div className="assistant-block thinking"><AssistantMark /><div className="generation-line"><span className="spinner" /> Humanify is thinking...</div></div>}
           {detail.conversation.status === "review_pending" && <div className="success-message"><span>✓</span><div><strong>Your review is ready</strong><p>Confirm what Humanify should remember and reuse.</p></div></div>}
           {detail.conversation.status === "completed" && <div className="quiet-end">This task is complete. Its approved learning is now available for reuse.</div>}
           {detail.conversation.status === "completed" && (
@@ -414,7 +414,7 @@ function Chat({ detail, data, loading, streamingText, onMessage, onFinish, reloa
         {detail.conversation.status === "active" && !pendingClarification && (
           <div className="real-chat-composer">
             <textarea value={followUp} onChange={(event) => setFollowUp(event.target.value)} placeholder="Ask a follow-up..." aria-label="Follow-up message" />
-            <button className="secondary-action" type="button" onClick={reload}>Refresh</button>
+            <button className="secondary-action" type="button" disabled={loading} onClick={reload}>Refresh</button>
             <button className="secondary-action" type="button" disabled={loading || !hasDeliverable} onClick={onDeck}>Make slides</button>
             <button className="secondary-action finish-action" type="button" disabled={loading || !hasDeliverable} onClick={onFinish}>Finish Task</button>
             <button className="primary-action send-followup" type="button" disabled={loading || !followUp.trim()} onClick={send}>Send</button>
@@ -1106,6 +1106,7 @@ export function HumanifyApp() {
   const [knowledgeView, setKnowledgeView] = useState<KnowledgeView>("client");
   const [showCreateSkill, setShowCreateSkill] = useState(false);
   const [tourReplay, setTourReplay] = useState(0);
+  const [draftPrompt, setDraftPrompt] = useState("");
 
   const refresh = useCallback(async () => {
     try {
@@ -1131,6 +1132,16 @@ export function HumanifyApp() {
 
   const startTask = async (value: { scope: Scope; clientId?: string; projectId?: string; prompt: string; files: File[]; skillId?: string }) => {
     setBusy(true); setError("");
+    // Jump into the chat view immediately with an optimistic conversation so the
+    // user sees their prompt and a thinking indicator instead of waiting on Home.
+    setConversationId(null); setValidateResult("");
+    setDetail({
+      conversation: { id: "", title: firstSentence(value.prompt), scope: value.scope, status: "active", client_id: value.clientId || null, project_id: value.projectId || null, skill_id: value.skillId || null },
+      messages: [{ id: "optimistic-user", role: "user", content: value.prompt, created_at: new Date().toISOString() }],
+      sources: [],
+      review: null,
+    });
+    setPage("chat");
     try {
       const created = await api<{ id: string }>("/api/conversations", {
         method: "POST",
@@ -1141,9 +1152,14 @@ export function HumanifyApp() {
         const form = new FormData(); value.files.forEach((file) => form.append("files", file));
         await api(`/api/conversations/${created.id}/sources`, { method: "POST", body: form });
       }
-      await sendMessageRequest(created.id, value.prompt);
-      setStartingSkill(null); await refresh(); await loadConversation(created.id);
-    } catch (nextError) { setError((nextError as Error).message); throw nextError; } finally { setBusy(false); }
+      await sendMessageRequest(created.id, value.prompt, setStreamingText);
+      setStartingSkill(null); setDraftPrompt(""); await refresh(); await loadConversation(created.id);
+    } catch (nextError) {
+      // Return to Home with the prompt preserved so the user can retry.
+      setError((nextError as Error).message);
+      setDraftPrompt(value.prompt);
+      setDetail(null); setConversationId(null); setPage("home");
+    } finally { setBusy(false); }
   };
 
   const message = async (content: string) => {
@@ -1217,7 +1233,7 @@ export function HumanifyApp() {
       <Sidebar data={data} page={page} navigate={setPage} newTask={() => { setStartingSkill(null); setPage("home"); }} openConversation={loadConversation} signOut={signOut} />
       <div className="content-shell">
         {error && <div className="global-error"><span>!</span>{error}<button type="button" onClick={() => setError("")}>×</button></div>}
-        {page === "home" && <Home data={data} startingSkill={startingSkill} onStart={startTask} onCreateSkill={() => setShowCreateSkill(true)} onManageKnowledge={(view) => { setKnowledgeView(view); setPage("knowledge"); }} onReplayTour={() => setTourReplay((value) => value + 1)} />}
+        {page === "home" && <Home data={data} startingSkill={startingSkill} initialPrompt={draftPrompt} onStart={startTask} onCreateSkill={() => setShowCreateSkill(true)} onManageKnowledge={(view) => { setKnowledgeView(view); setPage("knowledge"); }} onReplayTour={() => setTourReplay((value) => value + 1)} />}
         {page === "chat" && detail && <Chat detail={detail} data={data} loading={busy} streamingText={streamingText} onMessage={message} onFinish={finish} reload={() => loadConversation(detail.conversation.id)} onValidate={validateSkill} validateResult={validateResult} onDeck={makeDeck} />}
         {page === "review" && detail?.review && <Review detail={detail} saving={busy} onSave={saveReview} />}
         {page === "my-dashboard" && <Dashboard data={data} onNewChat={() => { setStartingSkill(null); setPage("home"); }} />}

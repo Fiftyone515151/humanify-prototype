@@ -81,7 +81,7 @@ function buildSteps(role: Role): TourStep[] {
     {
       id: "create-skill", target: '[data-tour="create-skill"]', page: ["skill-hub"], pageLabel: "the Skill Hub", placement: "bottom", advance: "action",
       title: "Create your first Skill",
-      body: "Click + Create Skill and describe a workflow you repeat. Humanify drafts the method — edit it, then save it as your Skill.",
+      body: "Click + Create Skill — we'll pre-fill a workflow for you. Just click Generate, review the drafted method, and save it as your Skill.",
       hint: "Save a Skill to continue.",
       isDone: (ctx) => ctx.skillCount > ctx.baselineSkillCount,
     },
@@ -146,14 +146,18 @@ function placePopover(rect: Rect, size: { width: number; height: number }, prefe
   return { top, left, side: pos.side, arrow };
 }
 
-function fillComposerExample(text: string) {
-  const el = document.querySelector<HTMLTextAreaElement>(".prompt-composer textarea");
-  if (!el) return;
+// The example that gets pre-filled into the Create Skill modal during step 5.
+const SKILL_EXAMPLE = "Summarize a client meeting into a structured recap: key decisions, open questions, action items with owners, and a draft follow-up email in our team's tone.";
+
+function fillTextarea(selector: string, text: string) {
+  const el = document.querySelector<HTMLTextAreaElement>(selector);
+  if (!el) return false;
   // Write through the native setter so React's controlled state picks it up.
   const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
   setter?.call(el, text);
   el.dispatchEvent(new Event("input", { bubbles: true }));
   el.focus();
+  return true;
 }
 
 export function ProductTour({ userId, role, page, skillCount, conversationCount, replayNonce = 0 }: {
@@ -203,6 +207,17 @@ export function ProductTour({ userId, role, page, skillCount, conversationCount,
     setStatus("active");
   }, [replayNonce]);
 
+  // During the create-skill step, pre-fill the modal's prompt with an example
+  // workflow the moment the modal opens, so the user only has to Generate + Save.
+  const modalFilled = useRef(false);
+  useEffect(() => {
+    if (status !== "active" || !modalOpen) { modalFilled.current = false; return; }
+    if (modalFilled.current || steps[stepIndex]?.id !== "create-skill") return;
+    const el = document.querySelector<HTMLTextAreaElement>(".create-skill-prompt");
+    if (!el || el.value.trim()) return;
+    modalFilled.current = fillTextarea(".create-skill-prompt", SKILL_EXAMPLE);
+  }, [status, modalOpen, stepIndex, steps]);
+
   // Escape skips from anywhere.
   useEffect(() => {
     if (status !== "active") return;
@@ -229,7 +244,7 @@ export function ProductTour({ userId, role, page, skillCount, conversationCount,
     const selector = wrongPage ? undefined : step?.target;
     const loop = () => {
       setModalOpen(!!document.querySelector(".modal-backdrop"));
-      setHasAssistantBlock(!!document.querySelector(".assistant-block"));
+      setHasAssistantBlock(!!document.querySelector(".assistant-block:not(.thinking)"));
       const textarea = document.querySelector<HTMLTextAreaElement>(".prompt-composer textarea");
       setComposerFilled(!!textarea && textarea.value.trim().length > 0);
       const el = selector ? document.querySelector(selector) : null;
@@ -299,7 +314,7 @@ export function ProductTour({ userId, role, page, skillCount, conversationCount,
             <h3>{step.title}</h3>
             <p>{step.body}</p>
             {step.exampleFill && (
-              <button className="tour-example" type="button" onClick={() => fillComposerExample(step.exampleFill!)}>
+              <button className="tour-example" type="button" onClick={() => fillTextarea(".prompt-composer textarea", step.exampleFill!)}>
                 Try an example: “{step.exampleFill}”
               </button>
             )}
