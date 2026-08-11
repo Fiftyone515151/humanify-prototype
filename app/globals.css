@@ -109,7 +109,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .home-content { width: min(980px, 100%); }
 .home-kicker { display: flex; align-items: center; justify-content: center; gap: 8px; color: #6c7180; font-size: 12px; font-weight: 600; letter-spacing: .07em; text-transform: uppercase; }
 .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 5px rgba(28,157,103,.10); }
-.home-content h1 { margin: 18px 0 34px; text-align: center; font-size: clamp(42px, 5vw, 66px); line-height: .98; letter-spacing: -.055em; font-weight: 650; }
+.home-content h1 { margin: 18px 0 34px; text-align: center; font-size: clamp(36px, 4.5vw, 55px); line-height: .98; letter-spacing: -.055em; font-weight: 650; white-space: nowrap; }
 .prompt-composer { position: relative; min-height: 210px; border: 1px solid #dbdce2; border-radius: 22px; background: white; box-shadow: 0 22px 70px rgba(31,37,54,.10); overflow: hidden; }
 .prompt-composer::before { content: ""; position: absolute; inset: 0 0 auto; height: 3px; background: linear-gradient(90deg, var(--blue), var(--violet), #f0a44b); }
 .prompt-composer textarea { width: 100%; min-height: 154px; resize: none; border: 0; padding: 30px 30px 15px; color: var(--ink); background: transparent; font-size: 24px; letter-spacing: -.025em; outline: none; }
@@ -411,7 +411,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   .profile-popover { left: auto; right: 0; width: 210px; bottom: auto; top: 52px; }
   .content-shell { margin-left: 0; width: 100%; }
   .main-page { min-height: calc(100vh - 58px); padding: 48px 18px; }
-  .home-content h1 { font-size: 42px; }
+  .home-content h1 { font-size: 36px; white-space: normal; }
   .prompt-composer { min-height: 190px; }
   .prompt-composer textarea { min-height: 135px; padding: 24px 20px; font-size: 20px; }
   .quick-grid { grid-template-columns: 1fr; }
