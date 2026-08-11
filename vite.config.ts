@@ -1,7 +1,7 @@
 import vinext from "vinext";
 import { defineConfig } from "vite";
-import hostingConfig from "./.openai/hosting.json";
-import { sites } from "./build/sites-vite-plugin";
+import hostingConfig from "./.openai/hosting.json" with { type: "json" };
+import { sites } from "./build/sites-vite-plugin.js";
 
 const SITE_CREATOR_PLACEHOLDER_DATABASE_ID =
   "00000000-0000-4000-8000-000000000000";
@@ -10,16 +10,23 @@ const { d1, r2 } = hostingConfig;
 
 // macOS Seatbelt blocks FSEvents, so Codex previews need polling for HMR.
 const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === "seatbelt";
+const releaseVars: Record<string, string> = {};
+if (process.env.HUMANIFY_APP_ORIGIN) releaseVars.APP_ORIGIN = process.env.HUMANIFY_APP_ORIGIN;
 
 const localBindingConfig = {
   main: "./worker/index.ts",
-  compatibility_flags: ["nodejs_compat"],
+  vars: releaseVars,
+  // `nodejs_compat` is declared once, in wrangler.jsonc, which the Cloudflare Vite
+  // plugin also reads. Declaring it here too made Miniflare fail with
+  // "Compatibility flag specified multiple times" whenever wrangler.jsonc existed.
+  // Production binding values come from env at build/deploy time; locally these
+  // are unset so the placeholders drive the Miniflare emulation unchanged.
   d1_databases: d1
     ? [
         {
           binding: d1,
-          database_name: "site-creator-d1",
-          database_id: SITE_CREATOR_PLACEHOLDER_DATABASE_ID,
+          database_name: process.env.HUMANIFY_D1_NAME || "site-creator-d1",
+          database_id: process.env.HUMANIFY_D1_ID || SITE_CREATOR_PLACEHOLDER_DATABASE_ID,
         },
       ]
     : [],
@@ -27,7 +34,7 @@ const localBindingConfig = {
     ? [
         {
           binding: r2,
-          bucket_name: "site-creator-r2",
+          bucket_name: process.env.HUMANIFY_R2_BUCKET || "site-creator-r2",
         },
       ]
     : [],

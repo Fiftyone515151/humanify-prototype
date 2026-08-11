@@ -1,12 +1,14 @@
-import { assertConversationAccess, requireUser } from "../../../../../lib/auth";
+import { assertConversationWriteAccess, requireUser } from "../../../../../lib/auth";
 import { extractSource, validateUpload } from "../../../../../lib/files";
 import { id as makeId, nowIso, runtimeEnv } from "../../../../../lib/runtime";
+import { protectMutation } from "../../../../../lib/security";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireUser();
+    await protectMutation(request, user, "sources.upload", 10);
     const { id } = await context.params;
-    const conversation = await assertConversationAccess(id, user);
+    const conversation = await assertConversationWriteAccess(id, user);
     if (conversation.status !== "active") return Response.json({ error: "Files can only be added to active tasks." }, { status: 409 });
     const form = await request.formData();
     const files = form.getAll("files").filter((item): item is File => item instanceof File);
@@ -35,6 +37,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
         ).bind(sourceId, id, user.id, file.name, file.type || "application/octet-stream", file.size, objectKey, extractionKey, nowIso()).run();
         saved.push({ id: sourceId, filename: file.name, status: "ready", evidence: extraction.evidence });
       } catch (error) {
+        await Promise.allSettled([FILES.delete(objectKey), FILES.delete(extractionKey)]);
         await DB.prepare(
           `INSERT INTO sources
            (id, conversation_id, owner_id, filename, content_type, bytes, object_key, extraction_key, status, error, created_at)
@@ -48,4 +51,3 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
     return error instanceof Response ? error : Response.json({ error: (error as Error).message }, { status: 500 });
   }
 }
-

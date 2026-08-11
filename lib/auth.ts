@@ -1,5 +1,6 @@
 import { cookies, headers } from "next/headers";
-import { ensureDevelopmentSeed, ensureSyntheticDemo, id, nowIso, runtimeEnv, sha256 } from "./runtime";
+import { ensureDevelopmentSeed, id, nowIso, runtimeEnv, sha256 } from "./runtime";
+import { canReadConversation, canWriteConversation } from "./policy";
 
 export type CurrentUser = {
   id: string;
@@ -25,14 +26,14 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
   }
 
   const requestHeaders = await headers();
-  const forwardedEmail = requestHeaders.get("oai-authenticated-user-email");
+  const forwardedEmail = trustedOaiEmail(requestHeaders);
   if (forwardedEmail) {
     let row = await DB.prepare(
       "SELECT id, organization_id, email, name, role FROM users WHERE lower(email) = lower(?)",
     ).bind(forwardedEmail).first<Record<string, string>>();
     if (!row) {
-      const count = await DB.prepare("SELECT count(*) AS count FROM users").first<{ count: number }>();
-      if ((count?.count || 0) === 0) {
+      const bootstrapEmail = runtimeEnv().BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
+      if (bootstrapEmail && forwardedEmail.toLowerCase() === bootstrapEmail) {
         const timestamp = nowIso();
         const userId = id("user");
         const organizationId = "org_humanify";
@@ -46,14 +47,13 @@ export async function getCurrentUser(): Promise<CurrentUser | null> {
              VALUES (?, ?, ?, ?, 'admin', ?, ?)`,
           ).bind(userId, organizationId, forwardedEmail.toLowerCase(), displayName, timestamp, timestamp),
         ]);
-        await ensureSyntheticDemo(DB, organizationId, userId);
         row = { id: userId, organization_id: organizationId, email: forwardedEmail.toLowerCase(), name: displayName, role: "admin" };
       }
     }
     if (row) return mapUser(row);
   }
 
-  if (process.env.NODE_ENV !== "production") {
+  if (runtimeEnv().ALLOW_DEV_AUTH === "true") {
     await ensureDevelopmentSeed(DB);
     return {
       id: "user_demo_admin",
@@ -93,17 +93,67 @@ export async function assertConversationAccess(conversationId: string, user: Cur
      LEFT JOIN projects p ON p.id = c.project_id
      LEFT JOIN project_members pm ON pm.project_id = c.project_id AND pm.user_id = ?
      WHERE c.id = ? AND c.organization_id = ?`,
-  ).bind(user.id, conversationId, user.organizationId).first<Record<string, unknown>>();
-  if (!row || (user.role !== "admin" && row.owner_id !== user.id && row.scope === "client" && !row.is_member)) {
+  ).bind(user.id, conversationId, user.organizationId).first<Record<string, unknown> & {
+    owner_id: unknown;
+    scope: unknown;
+    is_member?: unknown;
+    client_name?: unknown;
+    project_name?: unknown;
+  }>();
+  if (!canReadConversation(row, user)) {
     throw new Response("Conversation not found", { status: 404 });
   }
+  return row!;
+}
+
+export async function assertConversationWriteAccess(conversationId: string, user: CurrentUser) {
+  const row = await assertConversationAccess(conversationId, user);
+  if (!canWriteConversation(row, user)) throw new Response("Conversation not found", { status: 404 });
   return row;
+}
+
+export function trustedOaiEmail(requestHeaders: Headers) {
+  const config = runtimeEnv();
+  if (config.TRUST_OAI_AUTH_HEADERS !== "true" || !config.OAI_INGRESS_SECRET) return null;
+  const suppliedSecret = requestHeaders.get("x-humanify-ingress-secret");
+  if (!suppliedSecret || !constantTimeEqual(suppliedSecret, config.OAI_INGRESS_SECRET)) return null;
+  const email = requestHeaders.get("oai-authenticated-user-email")?.trim();
+  return email && email.includes("@") ? email : null;
+}
+
+function constantTimeEqual(left: string, right: string) {
+  if (left.length !== right.length) return false;
+  let difference = 0;
+  for (let index = 0; index < left.length; index += 1) difference |= left.charCodeAt(index) ^ right.charCodeAt(index);
+  return difference === 0;
+}
+
+export async function createSession(userId: string) {
+  const { DB, APP_ORIGIN } = runtimeEnv();
+  const token = sessionToken();
+  const hash = await sha256(token);
+  const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+  await DB.prepare("INSERT INTO sessions (id, user_id, token_hash, expires_at, created_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(id("session"), userId, hash, expires.toISOString(), nowIso()).run();
+  const store = await cookies();
+  store.set("humanify_session", token, {
+    httpOnly: true,
+    secure: !APP_ORIGIN?.startsWith("http://"),
+    sameSite: "lax",
+    expires,
+    path: "/",
+  });
+}
+
+function sessionToken() {
+  const values = crypto.getRandomValues(new Uint8Array(32));
+  return btoa(String.fromCharCode(...values)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
 function mapUser(row: Record<string, string>): CurrentUser {
   return {
     id: row.id,
-    organizationId: row.organization_id,
+    organizationId: row.organization_id || "",
     email: row.email,
     name: row.name,
     role: row.role as CurrentUser["role"],

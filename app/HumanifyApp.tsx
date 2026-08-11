@@ -1,18 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Image from "next/image";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { CLARIFICATION_PREFIX, DECK_PREFIX } from "../lib/message-kinds";
 
-type Page = "home" | "chat" | "review" | "my-dashboard" | "team-dashboard" | "skill-hub";
+type Page = "home" | "chat" | "review" | "my-dashboard" | "team-dashboard" | "skill-hub" | "knowledge";
 type Scope = "internal" | "client";
+type KnowledgeView = "client" | "company";
 type User = { id: string; organizationId: string; email: string; name: string; role: "employee" | "admin" };
 type Client = { id: string; name: string; description: string };
 type Project = { id: string; client_id: string; name: string; description: string };
 type Skill = {
   id: string; name: string; purpose: string; visibility: "personal" | "organization"; owner_id: string;
-  creator: string; status: string; definition: Record<string, any>;
+  creator: string; status: string; lifecycle?: string; definition: Record<string, any>;
 };
 type Memory = {
   id: string; scope: "company" | "account" | "project"; category: string; statement: string;
+  client_id?: string | null; project_id?: string | null;
   confidence: number; evidence: Record<string, string>; source_date?: string; status: string;
 };
 type UsageRow = { category: "chats" | "skills"; total: number; day: string };
@@ -21,6 +27,7 @@ type Bootstrap = {
   user: User; clients: Client[]; projects: Project[]; conversations: ConversationSummary[]; skills: Skill[];
   memories: Memory[]; usage: UsageRow[]; people: Array<{ id: string; name: string; email: string; role: string; tokens: number; skills: number }>;
   liveModel: boolean;
+  csrfToken: string;
 };
 type Message = { id: string; role: "user" | "assistant" | "system"; content: string; created_at: string };
 type Source = { id: string; filename: string; content_type: string; bytes: number; status: string; error?: string };
@@ -41,16 +48,53 @@ type ReviewDraft = {
 type ConversationDetail = {
   conversation: Record<string, any>; messages: Message[]; sources: Source[]; review: ReviewDraft | null;
 };
+type Clarification = {
+  summary: string;
+  questions: Array<{
+    id: string;
+    question: string;
+    options: Array<{ id: string; label: string; description?: string }>;
+  }>;
+};
+type AuthView = "checking" | "landing" | "login" | "register";
 
-const financePrompt = "Review the attached quarterly financial report. Produce an executive analysis, identify material changes and risks, and create a slide-by-slide presentation outline for leadership.";
+class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+function parseClarification(content?: string): Clarification | null {
+  if (!content?.startsWith(CLARIFICATION_PREFIX)) return null;
+  try {
+    const value = JSON.parse(content.slice(CLARIFICATION_PREFIX.length)) as Clarification;
+    return value.questions?.length ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseDeck(content?: string): { deckId: string; title: string; slideCount: number } | null {
+  if (!content?.startsWith(DECK_PREFIX)) return null;
+  try { return JSON.parse(content.slice(DECK_PREFIX.length)); } catch { return null; }
+}
+
+let csrfToken = "";
 
 function api<T>(url: string, init?: RequestInit): Promise<T> {
   return fetch(url, {
     ...init,
-    headers: init?.body instanceof FormData ? init.headers : { "Content-Type": "application/json", ...init?.headers },
+    headers: init?.body instanceof FormData
+      ? { ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}), ...init.headers }
+      : { "Content-Type": "application/json", ...(csrfToken ? { "X-CSRF-Token": csrfToken } : {}), ...init?.headers },
   }).then(async (response) => {
     const payload = await response.json().catch(() => ({})) as Record<string, any>;
-    if (!response.ok) throw new Error(payload.error || `Request failed (${response.status}).`);
+    if (!response.ok) throw new ApiError(payload.error || `Request failed (${response.status}).`, response.status);
+    if (typeof payload.csrfToken === "string") csrfToken = payload.csrfToken;
     return payload as T;
   });
 }
@@ -88,8 +132,9 @@ function IconButton({ label, children, onClick, disabled = false }: { label: str
   return <button className="icon-button" type="button" aria-label={label} title={label} onClick={onClick} disabled={disabled}>{children}</button>;
 }
 
-function Sidebar({ data, page, navigate, newTask, openConversation }: {
+function Sidebar({ data, page, navigate, newTask, openConversation, signOut }: {
   data: Bootstrap; page: Page; navigate: (page: Page) => void; newTask: () => void; openConversation: (id: string) => void;
+  signOut: () => Promise<void>;
 }) {
   const [skillsOpen, setSkillsOpen] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
@@ -124,16 +169,18 @@ function Sidebar({ data, page, navigate, newTask, openConversation }: {
         <div className="profile static-profile">
           <InitialsAvatar name={data.user.name} />
           <span><strong>{data.user.name}</strong><small>{data.user.role === "admin" ? "Admin Mode" : "Employee Mode"}</small></span>
+          <button className="sign-out-button" type="button" onClick={signOut}>Sign out</button>
         </div>
       </div>
     </aside>
   );
 }
 
-function Home({ data, startingSkill, onStart, onDemo }: {
+function Home({ data, startingSkill, onStart, onCreateSkill, onManageKnowledge }: {
   data: Bootstrap; startingSkill: Skill | null;
   onStart: (value: { scope: Scope; clientId?: string; projectId?: string; prompt: string; files: File[]; skillId?: string }) => Promise<void>;
-  onDemo: () => Promise<void>;
+  onCreateSkill: () => void;
+  onManageKnowledge: (view: KnowledgeView) => void;
 }) {
   const [scope, setScope] = useState<Scope>("internal");
   const [clientId, setClientId] = useState(data.clients[0]?.id || "");
@@ -171,32 +218,138 @@ function Home({ data, startingSkill, onStart, onDemo }: {
             <IconButton label="Send message" disabled={busy || !prompt.trim()} onClick={submit}>{busy ? "…" : "↑"}</IconButton>
           </div>
         </div>
-        <div className="quick-heading"><span>Quick Start</span><button className="demo-button" type="button" disabled={busy} onClick={onDemo}><span>▶</span> Run Demo</button></div>
+        <div className="quick-heading"><span>Quick Start</span></div>
         <div className="quick-grid">
-          <QuickCard number="01" title="Create a Skill" description="Complete any useful task and let Humanify identify the reusable workflow." />
-          <QuickCard number="02" title="Manage Client Knowledge" description="Review confirmed account and project memory with evidence and history." />
-          <QuickCard number="03" title="Manage Company Knowledge" description="Build shared standards and context from internal work." />
+          <QuickCard number="01" title="Create a Skill" description="Complete any useful task and let Humanify identify the reusable workflow." onClick={onCreateSkill} />
+          <QuickCard number="02" title="Manage Client Knowledge" description="Review confirmed account and project memory with evidence and history." onClick={() => onManageKnowledge("client")} />
+          <QuickCard number="03" title="Manage Company Knowledge" description="Build shared standards and context from internal work." onClick={() => onManageKnowledge("company")} />
         </div>
       </div>
     </main>
   );
 }
 
-function QuickCard({ number, title, description }: { number: string; title: string; description: string }) {
-  return <div className="quick-card"><span className="quick-number">{number}</span><strong>{title}</strong><p>{description}</p><span className="card-arrow">↗</span></div>;
+function QuickCard({ number, title, description, onClick }: { number: string; title: string; description: string; onClick: () => void }) {
+  return <button className="quick-card" type="button" onClick={onClick}><span className="quick-number">{number}</span><strong>{title}</strong><p>{description}</p><span className="card-arrow" aria-hidden="true">↗</span></button>;
 }
 
-function Chat({ detail, data, loading, streamingText, onMessage, onFinish, reload }: {
+function MarkdownContent({ content }: { content: string }) {
+  return (
+    <div className="markdown-output">
+      <ReactMarkdown remarkPlugins={[remarkGfm]}>{content}</ReactMarkdown>
+    </div>
+  );
+}
+
+function ClarificationCard({ clarification, disabled, onSubmit }: {
+  clarification: Clarification;
+  disabled: boolean;
+  onSubmit: (content: string) => Promise<void>;
+}) {
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [customAnswers, setCustomAnswers] = useState<Record<string, string>>({});
+  const ready = clarification.questions.every((question) => {
+    const answer = answers[question.id];
+    return Boolean(answer && (answer !== "other" || customAnswers[question.id]?.trim()));
+  });
+  const submit = async () => {
+    if (!ready || disabled) return;
+    const lines = clarification.questions.map((question) => {
+      const selected = answers[question.id];
+      const answer = selected === "other"
+        ? customAnswers[question.id].trim()
+        : question.options.find((option) => option.id === selected)?.label || selected;
+      return `- ${question.question}: ${answer}`;
+    });
+    await onSubmit(`Clarification answers:\n${lines.join("\n")}`);
+  };
+
+  return (
+    <div className="clarification-card">
+      <div className="clarification-heading">
+        <span>Clarify task</span>
+        <h2>A few choices before I begin</h2>
+        <p>{clarification.summary}</p>
+      </div>
+      <div className="clarification-questions">
+        {clarification.questions.map((question, index) => (
+          <fieldset key={question.id} disabled={disabled}>
+            <legend><span>{index + 1}</span>{question.question}</legend>
+            <div className="clarification-options">
+              {question.options.map((option) => (
+                <button
+                  className={answers[question.id] === option.id ? "selected" : ""}
+                  type="button"
+                  key={option.id}
+                  onClick={() => setAnswers({ ...answers, [question.id]: option.id })}
+                >
+                  <strong>{option.label}</strong>
+                  {option.description && <small>{option.description}</small>}
+                  <i>{answers[question.id] === option.id ? "✓" : ""}</i>
+                </button>
+              ))}
+              <button
+                className={answers[question.id] === "other" ? "selected" : ""}
+                type="button"
+                onClick={() => setAnswers({ ...answers, [question.id]: "other" })}
+              >
+                <strong>Something else</strong>
+                <small>Add your own direction.</small>
+                <i>{answers[question.id] === "other" ? "✓" : ""}</i>
+              </button>
+            </div>
+            {answers[question.id] === "other" && (
+              <input
+                value={customAnswers[question.id] || ""}
+                onChange={(event) => setCustomAnswers({ ...customAnswers, [question.id]: event.target.value })}
+                placeholder="Type your answer"
+                aria-label={`Custom answer for ${question.question}`}
+              />
+            )}
+          </fieldset>
+        ))}
+      </div>
+      <div className="clarification-footer">
+        <span>{Object.keys(answers).length} of {clarification.questions.length} answered</span>
+        <button className="primary-action" type="button" disabled={!ready || disabled} onClick={submit}>
+          {disabled ? "Starting…" : "Start task"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function DeckCard({ conversationId, deck }: { conversationId: string; deck: { deckId: string; title: string; slideCount: number } }) {
+  const url = `/api/conversations/${conversationId}/deck/${deck.deckId}`;
+  return (
+    <div className="deck-card">
+      <SquareIcon tone="blue" />
+      <div className="deck-meta"><strong>{deck.title}</strong><small>{deck.slideCount} slides · Presentation</small></div>
+      <div className="deck-actions">
+        <a className="primary-action link-action" href={url} target="_blank" rel="noreferrer">Present</a>
+        <a className="secondary-action link-action" href={`${url}?download=1`}>Download .html</a>
+      </div>
+    </div>
+  );
+}
+
+function Chat({ detail, data, loading, streamingText, onMessage, onFinish, reload, onValidate, validateResult, onDeck }: {
   detail: ConversationDetail; data: Bootstrap; loading: boolean;
   streamingText: string;
   onMessage: (content: string) => Promise<void>; onFinish: () => Promise<void>; reload: () => Promise<void>;
+  onValidate: () => Promise<void>; validateResult: string; onDeck: () => Promise<void>;
 }) {
   const [followUp, setFollowUp] = useState("");
   const client = data.clients.find((item) => item.id === detail.conversation.client_id);
   const project = data.projects.find((item) => item.id === detail.conversation.project_id);
-  const memories = data.memories.filter((memory) =>
-    detail.conversation.scope === "internal" ? memory.scope === "company" : memory.scope !== "company"
+  const memories = data.memories.filter((memory) => detail.conversation.scope === "internal"
+    ? memory.scope === "company"
+    : (memory.scope === "account" && memory.client_id === detail.conversation.client_id)
+      || (memory.scope === "project" && memory.project_id === detail.conversation.project_id)
   ).slice(0, 8);
+  const lastMessage = detail.messages.at(-1);
+  const pendingClarification = lastMessage?.role === "assistant" ? parseClarification(lastMessage.content) : null;
+  const hasDeliverable = detail.messages.some((message) => message.role === "assistant" && !parseClarification(message.content) && !parseDeck(message.content));
   const send = async () => {
     if (!followUp.trim()) return;
     const value = followUp;
@@ -208,24 +361,48 @@ function Chat({ detail, data, loading, streamingText, onMessage, onFinish, reloa
       <section className="conversation">
         <div className="conversation-header">
           <div><span className="eyebrow">{detail.conversation.scope === "internal" ? "Internal Work" : `${client?.name || "Client"} · ${project?.name || "Project"}`}</span><h1>{detail.conversation.title}</h1></div>
-          <span className={`status-pill ${detail.conversation.status !== "completed" ? "working" : ""}`}>{detail.conversation.status.replace("_", " ")}</span>
+          <span className={`status-pill ${detail.conversation.status !== "completed" ? "working" : ""}`}>{pendingClarification ? "clarifying" : detail.conversation.status.replace("_", " ")}</span>
         </div>
         <div className="conversation-scroll">
           {detail.messages.length === 0 && <div className="empty-conversation"><AssistantMark /><h2>Start the conversation</h2><p>Humanify will use only the sources and knowledge you are authorized to access.</p></div>}
-          {detail.messages.map((message) => message.role === "user"
-            ? <div className="user-message" key={message.id}><div><p>{message.content}</p></div><InitialsAvatar name={data.user.name} /></div>
-            : <div className="assistant-block" key={message.id}><AssistantMark /><div className="assistant-content markdown-output">{message.content}</div></div>
-          )}
-          {streamingText && <div className="assistant-block"><AssistantMark /><div className="assistant-content markdown-output">{streamingText}</div></div>}
+          {detail.messages.map((message) => {
+            if (message.role === "user") {
+              return <div className="user-message" key={message.id}><div><p>{message.content}</p></div><InitialsAvatar name={data.user.name} /></div>;
+            }
+            const clarification = parseClarification(message.content);
+            if (clarification) {
+              const isPending = message.id === lastMessage?.id;
+              return isPending
+                ? <div className="assistant-block clarification-block" key={message.id}><AssistantMark /><ClarificationCard clarification={clarification} disabled={loading} onSubmit={onMessage} /></div>
+                : <div className="clarification-complete" key={message.id}><span>✓</span><div><strong>Task clarified</strong><p>{clarification.questions.length} choices were added to the task context.</p></div></div>;
+            }
+            const deck = parseDeck(message.content);
+            if (deck) {
+              return <div className="assistant-block deck-block" key={message.id}><AssistantMark /><DeckCard conversationId={detail.conversation.id} deck={deck} /></div>;
+            }
+            return <div className="assistant-block" key={message.id}><AssistantMark /><div className="assistant-content"><MarkdownContent content={message.content} /></div></div>;
+          })}
+          {streamingText && <div className="assistant-block"><AssistantMark /><div className="assistant-content"><MarkdownContent content={streamingText} /></div></div>}
           {loading && !streamingText && <div className="generation-line"><span className="spinner" /> Humanify is working...</div>}
           {detail.conversation.status === "review_pending" && <div className="success-message"><span>✓</span><div><strong>Your review is ready</strong><p>Confirm what Humanify should remember and reuse.</p></div></div>}
           {detail.conversation.status === "completed" && <div className="quiet-end">This task is complete. Its approved learning is now available for reuse.</div>}
+          {detail.conversation.status === "completed" && (
+            <div className="deck-run"><button className="secondary-action" type="button" disabled={loading} onClick={onDeck}>Make slides from this</button></div>
+          )}
+          {detail.conversation.status === "completed" && detail.conversation.skill_id && (
+            <div className="validate-run">
+              <div><strong>Validate this Skill run</strong><p>Confirm this Skill works on a different input to make it eligible for publishing.</p></div>
+              <button className="secondary-action" type="button" disabled={loading} onClick={onValidate}>{loading ? "Validating…" : "Validate this run"}</button>
+              {validateResult && <p className={`validate-result ${validateResult.startsWith("✓") ? "pass" : "fail"}`}>{validateResult}</p>}
+            </div>
+          )}
         </div>
-        {detail.conversation.status === "active" && (
+        {detail.conversation.status === "active" && !pendingClarification && (
           <div className="real-chat-composer">
             <textarea value={followUp} onChange={(event) => setFollowUp(event.target.value)} placeholder="Ask a follow-up..." aria-label="Follow-up message" />
             <button className="secondary-action" type="button" onClick={reload}>Refresh</button>
-            <button className="secondary-action finish-action" type="button" disabled={loading || detail.messages.length < 2} onClick={onFinish}>Finish Task</button>
+            <button className="secondary-action" type="button" disabled={loading || !hasDeliverable} onClick={onDeck}>Make slides</button>
+            <button className="secondary-action finish-action" type="button" disabled={loading || !hasDeliverable} onClick={onFinish}>Finish Task</button>
             <button className="primary-action send-followup" type="button" disabled={loading || !followUp.trim()} onClick={send}>Send</button>
           </div>
         )}
@@ -322,7 +499,10 @@ function Dashboard({ data }: { data: Bootstrap }) {
   const totals = useMemo(() => data.usage.reduce((result, row) => ({ ...result, [row.category]: (result[row.category] || 0) + Number(row.total) }), { chats: 0, skills: 0 } as Record<string, number>), [data.usage]);
   const total = totals.chats + totals.skills;
   const days = useMemo(() => {
-    const map = new Map(data.usage.map((row) => [row.day, Number(row.total)]));
+    const map = data.usage.reduce((result, row) => {
+      result.set(row.day, (result.get(row.day) || 0) + Number(row.total));
+      return result;
+    }, new Map<string, number>());
     return Array.from({ length: 371 }, (_, index) => {
       const date = new Date(); date.setDate(date.getDate() - (370 - index));
       const key = date.toISOString().slice(0, 10);
@@ -351,11 +531,75 @@ function Dashboard({ data }: { data: Bootstrap }) {
   );
 }
 
+function memoryBelongsToClient(memory: Memory, clientId: string, projects: Project[]) {
+  if (memory.scope === "account") return memory.client_id === clientId;
+  if (memory.scope !== "project" || !memory.project_id) return false;
+  return projects.some((project) => project.id === memory.project_id && project.client_id === clientId);
+}
+
+function KnowledgeManager({ data, view, onViewChange, refresh }: {
+  data: Bootstrap; view: KnowledgeView; onViewChange: (view: KnowledgeView) => void; refresh: () => Promise<void>;
+}) {
+  const [clientId, setClientId] = useState(data.clients[0]?.id || "");
+  const [projectId, setProjectId] = useState("");
+  const [companyInfo, setCompanyInfo] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  const projects = data.projects.filter((project) => project.client_id === clientId);
+  const memories = view === "company"
+    ? data.memories.filter((memory) => memory.scope === "company")
+    : data.memories.filter((memory) => {
+      if (!memoryBelongsToClient(memory, clientId, data.projects)) return false;
+      return !projectId || memory.scope === "account" || memory.project_id === projectId;
+    });
+  const addCompanyKnowledge = async () => {
+    if (!companyInfo.trim() || busy) return;
+    setBusy(true); setNotice("");
+    try {
+      await api("/api/admin/company-knowledge", { method: "POST", body: JSON.stringify({ text: companyInfo }) });
+      setCompanyInfo(""); setNotice("Company Knowledge added."); await refresh();
+    } catch (error) { setNotice((error as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <main className="knowledge-page page-scroll">
+      <PageHeading eyebrow="Governed organizational context" title="Knowledge" subtitle="Review confirmed facts together with their scope, confidence, and evidence." />
+      <div className="knowledge-tabs" role="tablist" aria-label="Knowledge scope">
+        <button role="tab" aria-selected={view === "client"} className={view === "client" ? "active" : ""} type="button" onClick={() => onViewChange("client")}>Client Knowledge</button>
+        <button role="tab" aria-selected={view === "company"} className={view === "company" ? "active" : ""} type="button" onClick={() => onViewChange("company")}>Company Knowledge</button>
+      </div>
+      {view === "client" && (
+        <div className="knowledge-filters">
+          <label>Client<select value={clientId} onChange={(event) => { setClientId(event.target.value); setProjectId(""); }}><option value="">Select client</option>{data.clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}</select></label>
+          <label>Project<select value={projectId} onChange={(event) => setProjectId(event.target.value)}><option value="">All projects</option>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
+        </div>
+      )}
+      {view === "company" && data.user.role === "admin" && (
+        <section className="knowledge-add-panel">
+          <div><span className="eyebrow">Add company knowledge</span><p>Each non-empty line becomes a confirmed company-level item.</p></div>
+          <textarea value={companyInfo} onChange={(event) => setCompanyInfo(event.target.value)} placeholder="One fact per line" />
+          <button className="primary-action" type="button" disabled={busy || !companyInfo.trim()} onClick={addCompanyKnowledge}>{busy ? "Adding…" : "Add Knowledge"}</button>
+        </section>
+      )}
+      {notice && <div className="inline-notice" role="status">{notice}</div>}
+      <section className="knowledge-library" aria-live="polite">
+        <div className="knowledge-library-heading"><div><span className="eyebrow">Confirmed items</span><h2>{view === "company" ? "Company Knowledge" : "Client Knowledge"}</h2></div><span>{memories.length}</span></div>
+        {memories.map((memory) => {
+          const project = data.projects.find((item) => item.id === memory.project_id);
+          const evidence = Object.values(memory.evidence || {}).filter((value) => typeof value === "string" && value.trim());
+          return <article className="knowledge-card" key={memory.id}><TriangleIcon /><div><div className="knowledge-card-meta"><span>{memory.scope === "account" ? "Account" : memory.scope === "project" ? project?.name || "Project" : "Company"}</span><span>{Math.round(memory.confidence * 100)}% confidence</span><span>{memory.status}</span></div><h3>{memory.statement}</h3>{(memory.source_date || evidence.length > 0) && <details><summary>View evidence and history</summary>{memory.source_date && <p><strong>Source date:</strong> {memory.source_date}</p>}{evidence.map((value, index) => <p key={`${memory.id}-evidence-${index}`}>{value}</p>)}</details>}</div></article>;
+        })}
+        {memories.length === 0 && <div className="knowledge-empty">No confirmed Knowledge matches this scope yet. Finish a task and approve its Knowledge suggestions to add the first item.</div>}
+      </section>
+    </main>
+  );
+}
+
 function TeamDashboard({ data, refresh }: { data: Bootstrap; refresh: () => Promise<void> }) {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<"employee" | "admin">("employee");
   const [clientName, setClientName] = useState("");
   const [projectName, setProjectName] = useState("");
+  const [companyInfo, setCompanyInfo] = useState("");
   const [notice, setNotice] = useState("");
   const totalTokens = data.people.reduce((sum, person) => sum + Number(person.tokens), 0);
   const totalSkills = data.people.reduce((sum, person) => sum + Number(person.skills), 0);
@@ -366,6 +610,11 @@ function TeamDashboard({ data, refresh }: { data: Bootstrap; refresh: () => Prom
   const createClient = async () => {
     await api("/api/admin/clients", { method: "POST", body: JSON.stringify({ clientName, projectName }) });
     setClientName(""); setProjectName(""); setNotice("Client and first project created."); await refresh();
+  };
+  const addCompanyKnowledge = async () => {
+    if (!companyInfo.trim()) return;
+    await api("/api/admin/company-knowledge", { method: "POST", body: JSON.stringify({ text: companyInfo }) });
+    setCompanyInfo(""); setNotice("Company knowledge added."); await refresh();
   };
   return (
     <main className="team-page page-scroll">
@@ -378,33 +627,130 @@ function TeamDashboard({ data, refresh }: { data: Bootstrap; refresh: () => Prom
           <div className="admin-tools">
             <div><span className="eyebrow">Invite teammate</span><div className="admin-form"><input value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.com" /><select value={role} onChange={(event) => setRole(event.target.value as typeof role)}><option value="employee">Employee</option><option value="admin">Admin</option></select><button type="button" onClick={invite}>Add invite</button></div></div>
             <div><span className="eyebrow">Create client workspace</span><div className="admin-form"><input value={clientName} onChange={(event) => setClientName(event.target.value)} placeholder="Client name" /><input value={projectName} onChange={(event) => setProjectName(event.target.value)} placeholder="First project" /><button type="button" onClick={createClient}>Create</button></div></div>
+            <div><span className="eyebrow">Add company knowledge</span><div className="admin-form admin-form-stack"><textarea value={companyInfo} onChange={(event) => setCompanyInfo(event.target.value)} placeholder="One fact per line — becomes Company Knowledge" /><button type="button" onClick={addCompanyKnowledge}>Add</button></div></div>
           </div>
         </section>
-        <section className="knowledge-panel side-panel"><div className="panel-header"><h2>Knowledge</h2></div><div className="knowledge-group"><h3>Company Knowledge</h3>{data.memories.filter((memory) => memory.scope === "company").map((memory) => <div className="knowledge-row" key={memory.id}><TriangleIcon /><span>{memory.statement}</span></div>)}</div>{data.clients.map((client) => <div className="knowledge-group" key={client.id}><h3>{client.name}</h3>{data.memories.filter((memory) => memory.scope !== "company").slice(0, 3).map((memory) => <div className="knowledge-row" key={`${client.id}-${memory.id}`}><TriangleIcon /><span>{memory.statement}</span></div>)}</div>)}</section>
+        <section className="knowledge-panel side-panel"><div className="panel-header"><h2>Knowledge</h2></div><div className="knowledge-group"><h3>Company Knowledge</h3>{data.memories.filter((memory) => memory.scope === "company").map((memory) => <div className="knowledge-row" key={memory.id}><TriangleIcon /><span>{memory.statement}</span></div>)}</div>{data.clients.map((client) => <div className="knowledge-group" key={client.id}><h3>{client.name}</h3>{data.memories.filter((memory) => memoryBelongsToClient(memory, client.id, data.projects)).slice(0, 3).map((memory) => <div className="knowledge-row" key={memory.id}><TriangleIcon /><span>{memory.statement}</span></div>)}</div>)}</section>
         <section className="sources-panel side-panel"><div className="panel-header"><h2>Clients & projects</h2></div>{data.clients.map((client) => <div className="source-group" key={client.id}><h3>{client.name}</h3>{data.projects.filter((project) => project.client_id === client.id).map((project) => <div className="knowledge-row" key={project.id}><CircleIcon /><span>{project.name}</span></div>)}</div>)}</section>
       </div>
     </main>
   );
 }
 
+function ListField({ label, value, onChange }: { label: string; value: string[]; onChange: (value: string[]) => void }) {
+  return (
+    <label>{label}
+      <textarea
+        value={(value || []).join("\n")}
+        onChange={(event) => onChange(event.target.value.split("\n").map((line) => line.trim()).filter(Boolean))}
+        placeholder="One item per line"
+      />
+    </label>
+  );
+}
+
+function CreateSkillModal({ onClose, onSaved }: { onClose: () => void; onSaved: () => Promise<void> }) {
+  const [prompt, setPrompt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [draftId, setDraftId] = useState<string | null>(null);
+  const [revision, setRevision] = useState(1);
+  const [draft, setDraft] = useState<SkillDraft | null>(null);
+
+  const generate = async () => {
+    if (prompt.trim().length < 10) { setErr("Describe the Skill in at least 10 characters."); return; }
+    setBusy(true); setErr("");
+    try {
+      const result = await api<{ skillDraftId: string; definition: SkillDraft; revision: number }>("/api/skill-drafts", {
+        method: "POST", body: JSON.stringify({ prompt }),
+      });
+      setDraftId(result.skillDraftId); setDraft(result.definition); setRevision(result.revision);
+    } catch (error) { setErr((error as Error).message); } finally { setBusy(false); }
+  };
+
+  const save = async () => {
+    if (!draftId || !draft) return;
+    setBusy(true); setErr("");
+    try {
+      const patched = await api<{ revision: number }>(`/api/skill-drafts/${draftId}`, {
+        method: "PATCH", body: JSON.stringify({ revision, definition: draft }),
+      });
+      setRevision(patched.revision);
+      await api(`/api/skill-drafts/${draftId}/save`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() } });
+      await onSaved();
+    } catch (error) { setErr((error as Error).message); } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal create-skill-modal" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}>
+        <button className="modal-close" type="button" onClick={onClose}>×</button>
+        <SquareIcon tone="violet" />
+        <h2>Create a Skill</h2>
+        {!draft ? (
+          <>
+            <p>Describe what this Skill should do and how it should work. Humanify drafts a reusable method you can edit.</p>
+            <textarea className="create-skill-prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="e.g. Build a competitor teardown: gather public signals, structure strengths and weaknesses, and end with three strategic recommendations." />
+            {err && <p className="modal-error">{err}</p>}
+            <div className="modal-actions"><button className="primary-action" type="button" disabled={busy || prompt.trim().length < 10} onClick={generate}>{busy ? "Generating…" : "Generate"}</button></div>
+          </>
+        ) : (
+          <div className="draft-editor">
+            <label>Name<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
+            <label>Purpose<textarea value={draft.purpose} onChange={(event) => setDraft({ ...draft, purpose: event.target.value })} /></label>
+            <ListField label="When to use" value={draft.whenToUse} onChange={(value) => setDraft({ ...draft, whenToUse: value })} />
+            <ListField label="Steps" value={draft.steps} onChange={(value) => setDraft({ ...draft, steps: value })} />
+            <ListField label="Output contract" value={draft.outputContract} onChange={(value) => setDraft({ ...draft, outputContract: value })} />
+            <ListField label="Quality checks" value={draft.qualityChecks} onChange={(value) => setDraft({ ...draft, qualityChecks: value })} />
+            <p className="privacy-note">Client names, facts, PII, and secrets are removed before this Skill is saved or exported.</p>
+            {err && <p className="modal-error">{err}</p>}
+            <div className="modal-actions">
+              <button className="secondary-action" type="button" disabled={busy} onClick={generate}>Regenerate</button>
+              <button className="primary-action" type="button" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save as my Skill"}</button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function lifecycleLabel(lifecycle?: string) {
+  if (lifecycle === "validated") return "Validated";
+  if (lifecycle === "archived") return "Archived";
+  return "Not validated";
+}
+
 function SkillHub({ data, refresh, onUseSkill }: { data: Bootstrap; refresh: () => Promise<void>; onUseSkill: (skill: Skill) => void }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState<Skill | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
   const filtered = data.skills.filter((skill) => skill.name.toLowerCase().includes(query.toLowerCase()));
+  const isAdmin = data.user.role === "admin";
   const action = async (skill: Skill, value: "publish" | "unpublish") => {
-    await api(`/api/skills/${skill.id}`, { method: "POST", body: JSON.stringify({ action: value }) }); await refresh();
+    try { await api(`/api/skills/${skill.id}`, { method: "POST", body: JSON.stringify({ action: value }) }); setSelected(null); await refresh(); }
+    catch (error) { window.alert((error as Error).message); }
   };
   return (
     <main className="skill-hub-page page-scroll">
       <PageHeading eyebrow="Build once, reuse everywhere" title="Skill Hub" subtitle="Manage your Skills and discover proven workflows from across the organization." />
       <div className="skill-hub-layout">
         <section className="skill-library">
-          <div className="section-title"><div><span className="eyebrow">Reusable capability</span><h2>Skills</h2></div><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search skills..." /></div>
-          <div className="organization-list">{filtered.map((skill) => <button type="button" key={skill.id} onClick={() => setSelected(skill)}><SquareIcon tone={skill.visibility === "organization" ? "violet" : "neutral"} /><span><strong>{skill.name}</strong><small>{skill.visibility === "organization" ? "Organization Skill" : "Personal Skill"} · {skill.creator}</small></span><span className="creator">{skill.purpose.slice(0, 80)}</span></button>)}{filtered.length === 0 && <div className="empty-row">Complete a useful task to create the first Skill.</div>}</div>
+          <div className="section-title">
+            <div><span className="eyebrow">Reusable capability</span><h2>Skills</h2></div>
+            <div className="skill-hub-tools">
+              <button className="secondary-action" type="button" onClick={() => setShowCreate(true)}>+ Create Skill</button>
+              <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search skills..." />
+            </div>
+          </div>
+          <div className="organization-list">{filtered.map((skill) => <button type="button" key={skill.id} onClick={() => setSelected(skill)}><SquareIcon tone={skill.visibility === "organization" ? "violet" : "neutral"} /><span><strong>{skill.name}</strong><small>{skill.visibility === "organization" ? "Organization Skill" : "Personal Skill"} · {skill.creator}</small></span><span className="creator">{skill.purpose.slice(0, 80)}</span></button>)}{filtered.length === 0 && <div className="empty-row">Complete a useful task, or click Create Skill, to add the first Skill.</div>}</div>
         </section>
         <aside className="activity-feed"><div className="activity-title"><span className="eyebrow">How reuse works</span><h2>One workflow, new context</h2></div><p className="skill-hub-explainer">A Skill stores the general method—not client facts. When you use it, Humanify loads only the knowledge you are authorized to access for the new task.</p></aside>
       </div>
-      {selected && <div className="modal-backdrop" onMouseDown={() => setSelected(null)}><div className="modal skill-detail-modal" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" type="button" onClick={() => setSelected(null)}>×</button><SquareIcon tone="violet" /><h2>{selected.name}</h2><p>{selected.purpose}</p><div className="detail-meta"><span><small>Created by</small><strong>{selected.creator}</strong></span><span><small>Visibility</small><strong>{selected.visibility}</strong></span></div><div className="modal-actions"><button className="primary-action" type="button" onClick={() => onUseSkill(selected)}>Use Skill</button><a className="secondary-action link-action" href={`/api/skills/${selected.id}`}>Export SKILL.md</a>{selected.owner_id === data.user.id && <button className="secondary-action" type="button" onClick={() => action(selected, selected.visibility === "organization" ? "unpublish" : "publish")}>{selected.visibility === "organization" ? "Unpublish" : "Publish"}</button>}</div></div></div>}
+      {selected && <div className="modal-backdrop" onMouseDown={() => setSelected(null)}><div className="modal skill-detail-modal" role="dialog" aria-modal="true" onMouseDown={(event) => event.stopPropagation()}><button className="modal-close" type="button" onClick={() => setSelected(null)}>×</button><SquareIcon tone="violet" /><h2>{selected.name}</h2><p>{selected.purpose}</p><div className="detail-meta"><span><small>Created by</small><strong>{selected.creator}</strong></span><span><small>Visibility</small><strong>{selected.visibility}</strong></span><span><small>Status</small><strong className={`lifecycle-badge ${selected.lifecycle || "active"}`}>{lifecycleLabel(selected.lifecycle)}</strong></span></div><div className="modal-actions"><button className="primary-action" type="button" onClick={() => onUseSkill(selected)}>Use Skill</button><a className="secondary-action link-action" href={`/api/skills/${selected.id}`}>Export SKILL.md</a>{selected.visibility === "organization"
+        ? ((selected.owner_id === data.user.id || isAdmin) && <button className="secondary-action" type="button" onClick={() => action(selected, "unpublish")}>Unpublish</button>)
+        : (isAdmin && <button className="secondary-action" type="button" disabled={selected.lifecycle !== "validated"} title={selected.lifecycle !== "validated" ? "Validate the Skill on a different task before publishing." : ""} onClick={() => action(selected, "publish")}>Publish</button>)}</div>{!isAdmin && selected.visibility !== "organization" && <p className="modal-hint">Only an admin can publish to the organization, after a passed validation.</p>}</div></div>}
+      {showCreate && <CreateSkillModal onClose={() => setShowCreate(false)} onSaved={async () => { setShowCreate(false); await refresh(); }} />}
     </main>
   );
 }
@@ -425,8 +771,177 @@ function formatBytes(value: number) {
   return value > 1024 * 1024 ? `${(value / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(value / 1024))} KB`;
 }
 
-function SignIn({ message }: { message?: string }) {
-  return <main className="signin-page"><div className="signin-card"><span className="assistant-mark">H</span><h1>Welcome to Humanify</h1><p>{message || "Use your invited Google account to continue."}</p><a className="primary-action link-action" href="/api/auth/google/start">Continue with Google</a></div></main>;
+function LandingLogo() {
+  return <span className="landing-logo-mark" aria-hidden="true"><i /><i /><i /><i /></span>;
+}
+
+function LandingPage({ onLogin, onRegister }: { onLogin: () => void; onRegister: () => void }) {
+  const workflow = [
+    ["01", "Bring real work", "Start with a task, files, and the outcome you need—not a perfect prompt."],
+    ["02", "Ground it in context", "Humanify retrieves only the company, account, and project Knowledge you are authorized to use."],
+    ["03", "Keep people in control", "Clarify the audience, objective, and format before AI execution, then review what the system learned."],
+    ["04", "Reuse what works", "Turn a proven method into a governed Skill, run it on new inputs, and validate it before organization-wide reuse."],
+  ];
+  return (
+    <main className="landing-page">
+      <nav className="landing-nav" aria-label="Public navigation">
+        <a className="landing-brand" href="#top" aria-label="Humanify home"><LandingLogo /><span>Humanify</span></a>
+        <div className="landing-nav-links">
+          <a href="#how-it-works">How it works</a>
+          <a href="#why-humanify">Why Humanify</a>
+        </div>
+        <button className="landing-login" type="button" onClick={onLogin}>Log in</button>
+      </nav>
+
+      <section className="landing-hero" id="top">
+        <div className="landing-hero-copy">
+          <span className="landing-kicker">AI work that compounds</span>
+          <h1>Turn one task into reusable organizational capability.</h1>
+          <p>Humanify combines authorized company context, human judgment, and AI execution. When a workflow works, it becomes a governed Skill your team can reuse—not another prompt lost in chat history.</p>
+          <div className="landing-hero-actions">
+            <button className="landing-primary" type="button" onClick={onRegister}>Get started <span aria-hidden="true">→</span></button>
+            <button className="landing-secondary" type="button" onClick={onLogin}>Log in</button>
+          </div>
+          <div className="landing-proof" aria-label="Humanify product principles">
+            <span>Authorized context</span><span>Human approval</span><span>Validated reuse</span>
+          </div>
+        </div>
+        <div className="landing-hero-visual">
+          <Image src="/og.png" alt="Humanify workflow turning individual AI-assisted work into reusable team capability" width={1731} height={909} priority unoptimized />
+        </div>
+      </section>
+
+      <section className="landing-problem" aria-labelledby="landing-problem-title">
+        <span className="landing-section-label">The missing layer in enterprise AI</span>
+        <h2 id="landing-problem-title">Most AI work disappears when the chat ends.</h2>
+        <p>Teams repeatedly solve the same problems. Useful context stays fragmented, strong workflows remain personal, and managers can see token consumption without seeing organizational learning. Humanify connects each task to a controlled learning loop.</p>
+      </section>
+
+      <section className="landing-workflow" id="how-it-works" aria-labelledby="landing-workflow-title">
+        <div className="landing-section-heading">
+          <div><span className="landing-section-label">How it works</span><h2 id="landing-workflow-title">From one useful result to a reusable system.</h2></div>
+          <p>Humanify does not automate judgment away. It makes the work, evidence, decisions, and reusable method explicit.</p>
+        </div>
+        <div className="landing-workflow-grid">
+          {workflow.map(([number, title, description]) => <article key={number}><span>{number}</span><h3>{title}</h3><p>{description}</p></article>)}
+        </div>
+      </section>
+
+      <section className="landing-difference" id="why-humanify" aria-labelledby="landing-difference-title">
+        <div className="landing-section-heading landing-section-heading-light">
+          <div><span className="landing-section-label">Why Humanify</span><h2 id="landing-difference-title">Not another chatbot. An organizational learning system.</h2></div>
+        </div>
+        <div className="landing-difference-grid">
+          <article><span className="landing-feature-icon">◇</span><h3>Context-aware by permission</h3><p>Every task loads only the Knowledge and Sources the user is authorized to access.</p></article>
+          <article><span className="landing-feature-icon">✓</span><h3>Human-in-the-loop</h3><p>People confirm intent before execution and approve what becomes reusable after the task.</p></article>
+          <article><span className="landing-feature-icon">↗</span><h3>Methods, not client data</h3><p>Skills preserve the general workflow while client facts, PII, and secrets stay governed.</p></article>
+          <article><span className="landing-feature-icon">∞</span><h3>Reuse that must prove itself</h3><p>A Skill runs on new inputs and is validated before it can become organization-wide capability.</p></article>
+        </div>
+      </section>
+
+      <section className="landing-final-cta" aria-labelledby="landing-cta-title">
+        <LandingLogo />
+        <h2 id="landing-cta-title">Build knowledge that compounds with every task.</h2>
+        <p>Complete real work today. Make the successful method easier to find, govern, and reuse tomorrow.</p>
+        <button className="landing-primary" type="button" onClick={onRegister}>Get started <span aria-hidden="true">→</span></button>
+      </section>
+
+      <footer className="landing-footer"><a className="landing-brand" href="#top"><LandingLogo /><span>Humanify</span></a><p>Turn work into reusable capability.</p></footer>
+    </main>
+  );
+}
+
+function AuthPage({ initialMode, onAuthed, onBack }: { initialMode: "login" | "register"; onAuthed: () => Promise<void>; onBack: () => void }) {
+  const [mode, setMode] = useState<"login" | "register">(initialMode);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [preferredName, setPreferredName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true); setErr("");
+    try {
+      const url = mode === "register" ? "/api/auth/register" : "/api/auth/login";
+      const body = mode === "register" ? { email, password, firstName, lastName, preferredName } : { email, password };
+      await api(url, { method: "POST", body: JSON.stringify(body) });
+      await onAuthed();
+    } catch (error) { setErr((error as Error).message); } finally { setBusy(false); }
+  };
+  const disabled = busy || !email || !password || (mode === "register" && (!firstName || !lastName));
+  return (
+    <main className="signin-page">
+      <div className="signin-card auth-card">
+        <button className="auth-back" type="button" onClick={onBack} aria-label="Back to Humanify overview">← Back</button>
+        <span className="assistant-mark">H</span>
+        <h1>Welcome to Humanify</h1>
+        <p>{mode === "register" ? "Create your account with email and password." : "Log in with your email and password."}</p>
+        <div className="auth-tabs">
+          <button className={mode === "login" ? "active" : ""} type="button" onClick={() => { setMode("login"); setErr(""); }}>Log in</button>
+          <button className={mode === "register" ? "active" : ""} type="button" onClick={() => { setMode("register"); setErr(""); }}>Sign up</button>
+        </div>
+        <div className="auth-form">
+          {mode === "register" && <>
+            <div className="auth-name-row">
+              <input value={firstName} onChange={(event) => setFirstName(event.target.value)} placeholder="First name" aria-label="First name" />
+              <input value={lastName} onChange={(event) => setLastName(event.target.value)} placeholder="Last name" aria-label="Last name" />
+            </div>
+            <input value={preferredName} onChange={(event) => setPreferredName(event.target.value)} placeholder="Preferred name (optional)" aria-label="Preferred name" />
+          </>}
+          <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="name@company.com" aria-label="Email" />
+          <input type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Password (8+ characters)" aria-label="Password" onKeyDown={(event) => { if (event.key === "Enter") submit(); }} />
+          {err && <p className="modal-error">{err}</p>}
+          <button className="primary-action" type="button" disabled={disabled} onClick={submit}>{busy ? "…" : mode === "register" ? "Create account" : "Log in"}</button>
+        </div>
+      </div>
+    </main>
+  );
+}
+
+function OnboardingPage({ user, onDone }: { user: User; onDone: () => Promise<void> }) {
+  const [mode, setMode] = useState<"company" | "personal">("company");
+  const [orgName, setOrgName] = useState("");
+  const [orgInfo, setOrgInfo] = useState("");
+  const [tasks, setTasks] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const submit = async () => {
+    setBusy(true); setErr("");
+    try {
+      await api("/api/auth/onboarding", {
+        method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify(mode === "company" ? { mode, orgName, orgInfo } : { mode, tasks }),
+      });
+      await onDone();
+    } catch (error) { setErr((error as Error).message); } finally { setBusy(false); }
+  };
+  const ready = mode === "personal" || orgName.trim().length > 0;
+  return (
+    <main className="onboarding-page page-scroll">
+      <div className="onboarding-shell">
+        <PageHeading eyebrow={`Welcome, ${user.name}`} title="Set up your workspace" subtitle="Tell Humanify a bit about your context. You'll be the admin of this workspace." />
+        <div className="scope-picker" role="group" aria-label="Workspace type">
+          <button className={mode === "company" ? "active" : ""} type="button" onClick={() => setMode("company")}><strong>Set up a company</strong><small>Company name + info</small></button>
+          <button className={mode === "personal" ? "active" : ""} type="button" onClick={() => setMode("personal")}><strong>For personal use</strong><small>Your common tasks</small></button>
+        </div>
+        {mode === "company" ? (
+          <div className="onboarding-form">
+            <label>Company name<input value={orgName} onChange={(event) => setOrgName(event.target.value)} placeholder="Acme Inc." /></label>
+            <label>Company info — one item per line, becomes Company Knowledge<textarea value={orgInfo} onChange={(event) => setOrgInfo(event.target.value)} placeholder={"We sell B2B analytics software\nExecutive tone: concise and evidence-led\nKey market: mid-market SaaS"} /></label>
+          </div>
+        ) : (
+          <div className="onboarding-form">
+            <label>Your common tasks — one per line, becomes Knowledge<textarea value={tasks} onChange={(event) => setTasks(event.target.value)} placeholder={"Draft weekly status updates\nSummarize research papers\nPrepare meeting agendas"} /></label>
+          </div>
+        )}
+        {err && <p className="modal-error">{err}</p>}
+        <div className="review-actions"><button className="primary-action" type="button" disabled={busy || !ready} onClick={submit}>{busy ? "Setting up…" : "Enter Humanify"}</button></div>
+      </div>
+    </main>
+  );
 }
 
 export function HumanifyApp() {
@@ -437,22 +952,29 @@ export function HumanifyApp() {
   const [startingSkill, setStartingSkill] = useState<Skill | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [authError, setAuthError] = useState("");
+  const [authView, setAuthView] = useState<AuthView>("checking");
   const [streamingText, setStreamingText] = useState("");
+  const [validateResult, setValidateResult] = useState("");
+  const [knowledgeView, setKnowledgeView] = useState<KnowledgeView>("client");
+  const [showCreateSkill, setShowCreateSkill] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
       const next = await api<Bootstrap>("/api/bootstrap");
-      setData(next); setAuthError(""); setError("");
+      setData(next); setAuthView("checking"); setError("");
     } catch (nextError) {
-      const message = (nextError as Error).message;
-      if (/auth/i.test(message)) setAuthError(message); else setError(message);
+      setData(null);
+      if (nextError instanceof ApiError && nextError.status === 401) {
+        setAuthView("landing"); setError("");
+      } else {
+        setAuthView("checking"); setError((nextError as Error).message);
+      }
     }
   }, []);
 
   const loadConversation = useCallback(async (id: string) => {
     const next = await api<ConversationDetail>(`/api/conversations/${id}`);
-    setConversationId(id); setDetail(next);
+    setConversationId(id); setDetail(next); setValidateResult("");
     setPage(next.conversation.status === "review_pending" ? "review" : "chat");
   }, []);
 
@@ -463,6 +985,7 @@ export function HumanifyApp() {
     try {
       const created = await api<{ id: string }>("/api/conversations", {
         method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({ ...value, title: value.prompt.slice(0, 72) }),
       });
       if (value.files.length) {
@@ -472,19 +995,6 @@ export function HumanifyApp() {
       await sendMessageRequest(created.id, value.prompt);
       setStartingSkill(null); await refresh(); await loadConversation(created.id);
     } catch (nextError) { setError((nextError as Error).message); throw nextError; } finally { setBusy(false); }
-  };
-
-  const runDemo = async () => {
-    if (!data) return;
-    const northstar = data.clients.find((client) => client.name === "Northstar Capital") || data.clients[0];
-    const project = data.projects.find((item) => item.client_id === northstar?.id);
-    if (!northstar || !project) { setError("An Admin must create a client and project before running the client demo."); return; }
-    const files: File[] = [];
-    for (const path of ["/demo/northstar-quarterly-report.pdf", "/demo/northstar-financials.xlsx"]) {
-      const response = await fetch(path);
-      if (response.ok) files.push(new File([await response.blob()], path.split("/").pop()!, { type: response.headers.get("content-type") || "" }));
-    }
-    await startTask({ scope: "client", clientId: northstar.id, projectId: project.id, prompt: financePrompt, files });
   };
 
   const message = async (content: string) => {
@@ -499,11 +1009,33 @@ export function HumanifyApp() {
     catch (nextError) { setError((nextError as Error).message); } finally { setBusy(false); }
   };
 
+  const makeDeck = async () => {
+    if (!conversationId) return; setBusy(true);
+    try { await api(`/api/conversations/${conversationId}/deck`, { method: "POST", headers: { "Idempotency-Key": crypto.randomUUID() } }); await loadConversation(conversationId); }
+    catch (nextError) { setError((nextError as Error).message); } finally { setBusy(false); }
+  };
+
+  const validateSkill = async () => {
+    const conv = detail?.conversation;
+    if (!conv?.skill_id || !conv?.skill_version_id) { setError("This task is not bound to a Skill version."); return; }
+    setBusy(true); setValidateResult("");
+    try {
+      const result = await api<{ status: string; score: number }>(`/api/skills/${conv.skill_id}/validate`, {
+        method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({ skillVersionId: conv.skill_version_id, validationConversationId: conv.id }),
+      });
+      setValidateResult(result.status === "passed" ? `✓ Validation passed · score ${result.score}` : `✗ Validation failed · score ${result.score}`);
+      await refresh();
+    } catch (nextError) { setError((nextError as Error).message); } finally { setBusy(false); }
+  };
+
   const saveReview = async (draft: ReviewDraft, decisions: { skill: boolean; memories: boolean[] }) => {
     if (!conversationId) return; setBusy(true);
     try {
       await api(`/api/conversations/${conversationId}/review`, {
         method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({
           draftId: draft.id,
           skill: { decision: decisions.skill ? "approve" : "reject", value: draft.skill },
@@ -514,20 +1046,36 @@ export function HumanifyApp() {
     } catch (nextError) { setError((nextError as Error).message); } finally { setBusy(false); }
   };
 
-  if (authError) return <SignIn message={authError} />;
+  const signOut = async () => {
+    setBusy(true); setError("");
+    try {
+      const response = await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: csrfToken ? { "X-CSRF-Token": csrfToken } : {},
+      });
+      if (!response.ok) throw new Error("Unable to sign out. Please try again.");
+      csrfToken = ""; setData(null); setDetail(null); setConversationId(null); setStartingSkill(null); setPage("home"); setAuthView("landing");
+    } catch (nextError) { setError((nextError as Error).message); } finally { setBusy(false); }
+  };
+
+  if (!data && authView === "landing") return <LandingPage onLogin={() => setAuthView("login")} onRegister={() => setAuthView("register")} />;
+  if (!data && (authView === "login" || authView === "register")) return <AuthPage key={authView} initialMode={authView} onAuthed={refresh} onBack={() => setAuthView("landing")} />;
   if (!data) return <main className="loading-page"><span className="spinner" /><p>{error || "Opening Humanify..."}</p></main>;
+  if (!data.user.organizationId) return <OnboardingPage user={data.user} onDone={refresh} />;
   return (
     <div className="app-shell">
-      <Sidebar data={data} page={page} navigate={setPage} newTask={() => { setStartingSkill(null); setPage("home"); }} openConversation={loadConversation} />
+      <Sidebar data={data} page={page} navigate={setPage} newTask={() => { setStartingSkill(null); setPage("home"); }} openConversation={loadConversation} signOut={signOut} />
       <div className="content-shell">
         {error && <div className="global-error"><span>!</span>{error}<button type="button" onClick={() => setError("")}>×</button></div>}
-        {page === "home" && <Home data={data} startingSkill={startingSkill} onStart={startTask} onDemo={runDemo} />}
-        {page === "chat" && detail && <Chat detail={detail} data={data} loading={busy} streamingText={streamingText} onMessage={message} onFinish={finish} reload={() => loadConversation(detail.conversation.id)} />}
+        {page === "home" && <Home data={data} startingSkill={startingSkill} onStart={startTask} onCreateSkill={() => setShowCreateSkill(true)} onManageKnowledge={(view) => { setKnowledgeView(view); setPage("knowledge"); }} />}
+        {page === "chat" && detail && <Chat detail={detail} data={data} loading={busy} streamingText={streamingText} onMessage={message} onFinish={finish} reload={() => loadConversation(detail.conversation.id)} onValidate={validateSkill} validateResult={validateResult} onDeck={makeDeck} />}
         {page === "review" && detail?.review && <Review detail={detail} saving={busy} onSave={saveReview} />}
         {page === "my-dashboard" && <Dashboard data={data} />}
         {page === "team-dashboard" && data.user.role === "admin" && <TeamDashboard data={data} refresh={refresh} />}
         {page === "skill-hub" && <SkillHub data={data} refresh={refresh} onUseSkill={(skill) => { setStartingSkill(skill); setPage("home"); }} />}
+        {page === "knowledge" && <KnowledgeManager data={data} view={knowledgeView} onViewChange={setKnowledgeView} refresh={refresh} />}
       </div>
+      {showCreateSkill && <CreateSkillModal onClose={() => setShowCreateSkill(false)} onSaved={async () => { setShowCreateSkill(false); await refresh(); setPage("skill-hub"); }} />}
     </div>
   );
 }
@@ -535,12 +1083,17 @@ export function HumanifyApp() {
 async function sendMessageRequest(conversationId: string, content: string, onDelta?: (value: string) => void) {
   const response = await fetch(`/api/conversations/${conversationId}/messages`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
     body: JSON.stringify({ content }),
   });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({})) as Record<string, string>;
     throw new Error(payload.error || `Request failed (${response.status}).`);
+  }
+  if (response.headers.get("content-type")?.includes("application/json")) {
+    await response.json();
+    onDelta?.("");
+    return;
   }
   const reader = response.body?.getReader();
   if (!reader) return;

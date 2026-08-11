@@ -1,0 +1,11 @@
+APP_ORIGIN=http://localhost:3000
+ALLOW_DEV_AUTH=true
+
+# Optional live model. Keep the real value only in .dev.vars / Worker secrets.
+DEEPSEEK_API_KEY=
+
+# Production OpenAI-proxy identity headers are rejected unless both settings are configured.
+# The trusted ingress must overwrite x-humanify-ingress-secret and strip all client-supplied oai-* headers.
+TRUST_OAI_AUTH_HEADERS=false
+OAI_INGRESS_SECRET=
+BOOTSTRAP_ADMIN_EMAIL=

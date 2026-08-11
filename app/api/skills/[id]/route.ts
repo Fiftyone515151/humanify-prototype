@@ -1,19 +1,35 @@
 import { requireAdmin, requireUser } from "../../../../lib/auth";
 import { audit, nowIso, runtimeEnv } from "../../../../lib/runtime";
+import { protectMutation } from "../../../../lib/security";
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   try {
     const user = await requireUser();
+    await protectMutation(request, user, "skills.mutate", 30);
     const { id } = await context.params;
     const input = await request.json() as { action?: string };
     const { DB } = runtimeEnv();
     const skill = await DB.prepare("SELECT * FROM skills WHERE id = ? AND organization_id = ?").bind(id, user.organizationId).first<Record<string, any>>();
     if (!skill) return Response.json({ error: "Skill not found." }, { status: 404 });
     if (input.action === "publish") {
-      if (skill.owner_id !== user.id) return Response.json({ error: "Only the creator can publish this Skill." }, { status: 403 });
-      await DB.prepare("UPDATE skills SET visibility = 'organization', status = 'active', updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
+      // API-017 / INV-008: organization publishing is admin-only and requires a
+      // passed validation on the latest version.
+      if (user.role !== "admin") return Response.json({ error: "Only an admin can publish a Skill to the organization." }, { status: 403 });
+      if (skill.lifecycle !== "validated") {
+        return Response.json({ error: "This Skill has no passed validation yet.", code: "SKILL_NOT_VALIDATED" }, { status: 409 });
+      }
+      const passed = await DB.prepare(
+        `SELECT 1 FROM skill_validation_runs
+         WHERE skill_id = ? AND status = 'passed'
+           AND skill_version_id = (SELECT id FROM skill_versions WHERE skill_id = ? ORDER BY version DESC LIMIT 1)
+         LIMIT 1`,
+      ).bind(id, id).first();
+      if (!passed) return Response.json({ error: "The latest Skill version has no passed validation.", code: "SKILL_NOT_VALIDATED" }, { status: 409 });
+      await DB.prepare("UPDATE skills SET visibility = 'organization', status = 'active', lifecycle = 'validated', updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
     } else if (input.action === "unpublish") {
       if (skill.owner_id !== user.id && user.role !== "admin") await requireAdmin();
+      // Visibility drops to personal; the passed validation (lifecycle) is retained
+      // so an admin can re-publish without forcing re-validation (07 §8).
       await DB.prepare("UPDATE skills SET visibility = 'personal', updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
     } else {
       return Response.json({ error: "Unknown Skill action." }, { status: 400 });

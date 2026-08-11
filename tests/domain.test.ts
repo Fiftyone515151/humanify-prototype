@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { File } from "node:buffer";
 import fs from "node:fs";
 import test from "node:test";
-import { ReflectionSchema } from "../lib/contracts";
+import { ClarificationSchema, ReflectionSchema } from "../lib/contracts";
 import { extractSource, validateUpload } from "../lib/files";
 import { renderSkillMarkdown, sanitizeSkill } from "../lib/skills";
 
@@ -48,6 +48,26 @@ test("one reflection contract supports unrelated tasks", () => {
     });
     assert.equal(parsed.skill?.name, name);
   }
+});
+
+test("clarification contract requires useful questions with choices", () => {
+  const parsed = ClarificationSchema.parse({
+    summary: "A few choices will shape the output.",
+    questions: [
+      {
+        id: "audience",
+        question: "Who is the audience?",
+        options: [{ id: "leaders", label: "Leadership" }, { id: "team", label: "Internal team" }],
+      },
+      {
+        id: "depth",
+        question: "How much detail is useful?",
+        options: [{ id: "short", label: "Concise" }, { id: "deep", label: "Detailed" }],
+      },
+    ],
+  });
+  assert.equal(parsed.questions.length, 2);
+  assert.equal(parsed.questions[0].options.length, 2);
 });
 
 test("Skill export removes client identity", () => {

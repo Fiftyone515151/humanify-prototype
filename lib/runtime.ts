@@ -4,10 +4,15 @@ export type HumanifyEnv = {
   DB: D1Database;
   FILES: R2Bucket;
   DEEPSEEK_API_KEY?: string;
+  DEEPSEEK_FAST_MODEL?: string;
+  DEEPSEEK_REASONING_MODEL?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   BOOTSTRAP_ADMIN_EMAIL?: string;
   APP_ORIGIN?: string;
+  ALLOW_DEV_AUTH?: string;
+  TRUST_OAI_AUTH_HEADERS?: string;
+  OAI_INGRESS_SECRET?: string;
 };
 
 export function runtimeEnv(): HumanifyEnv {
@@ -99,25 +104,4 @@ export async function ensureDevelopmentSeed(db: D1Database) {
   ).bind("project_northstar_advisory", "user_demo_admin", timestamp).run();
 
   return organizationId;
-}
-
-export async function ensureSyntheticDemo(db: D1Database, organizationId: string, userId: string) {
-  const timestamp = nowIso();
-  const clientId = `${organizationId}_northstar`;
-  const projectId = `${organizationId}_northstar_advisory`;
-  await db.batch([
-    db.prepare(
-      `INSERT OR IGNORE INTO clients
-       (id, organization_id, name, description, created_at, updated_at)
-       VALUES (?, ?, 'Northstar Capital', 'Synthetic client account for the Humanify demo.', ?, ?)`,
-    ).bind(clientId, organizationId, timestamp, timestamp),
-    db.prepare(
-      `INSERT OR IGNORE INTO projects
-       (id, client_id, name, description, created_at, updated_at)
-       VALUES (?, ?, 'Northstar Advisory', 'Synthetic project for end-to-end acceptance.', ?, ?)`,
-    ).bind(projectId, clientId, timestamp, timestamp),
-    db.prepare(
-      `INSERT OR IGNORE INTO project_members (project_id, user_id, created_at) VALUES (?, ?, ?)`,
-    ).bind(projectId, userId, timestamp),
-  ]);
 }

@@ -1,6 +1,7 @@
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { cookies } from "next/headers";
-import { ensureSyntheticDemo, id, nowIso, runtimeEnv, sha256 } from "../../../../../lib/runtime";
+import { claimPendingInvite } from "../../../../../lib/invites";
+import { id, nowIso, runtimeEnv, sha256 } from "../../../../../lib/runtime";
 
 const GOOGLE_JWKS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"));
 
@@ -20,6 +21,7 @@ export async function GET(request: Request) {
   const origin = runtimeEnv().APP_ORIGIN || url.origin;
   const tokenResponse = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
+    signal: AbortSignal.timeout(30_000),
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       code,
@@ -46,10 +48,17 @@ export async function GET(request: Request) {
   const existing = await DB.prepare("SELECT id, organization_id, role FROM users WHERE lower(email) = lower(?)").bind(email).first<Record<string, string>>();
   let userId = existing?.id;
   if (existing) {
-    organizationId = existing.organization_id;
+    organizationId = existing.organization_id || "";
     role = existing.role as typeof role;
+    if (!organizationId) {
+      const invite = await claimPendingInvite(DB, existing.id, email);
+      organizationId = invite?.organizationId || "";
+      role = invite?.role || role;
+    }
   } else {
-    const invite = await DB.prepare("SELECT id, organization_id, role FROM invites WHERE lower(email) = lower(?)").bind(email).first<Record<string, string>>();
+    const invite = await DB.prepare(
+      "SELECT id, organization_id, role FROM invites WHERE lower(email) = lower(?) AND accepted_at IS NULL ORDER BY created_at DESC LIMIT 1",
+    ).bind(email).first<Record<string, string>>();
     const isBootstrap = BOOTSTRAP_ADMIN_EMAIL?.toLowerCase() === email;
     if (!invite && !isBootstrap) return Response.redirect(`${origin}/?auth=not-invited`);
     organizationId = invite?.organization_id || organizationId;
@@ -63,11 +72,11 @@ export async function GET(request: Request) {
         `INSERT INTO users (id, organization_id, email, name, role, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       ).bind(userId, organizationId, email, String(verified.payload.name || email), role, timestamp, timestamp),
-      DB.prepare("UPDATE invites SET accepted_at = ?, updated_at = ? WHERE lower(email) = lower(?)").bind(timestamp, timestamp, email),
+      DB.prepare("UPDATE invites SET accepted_at = ?, updated_at = ? WHERE id = ? AND accepted_at IS NULL")
+        .bind(timestamp, timestamp, invite?.id || ""),
     ]);
   }
   const sessionToken = randomToken();
-  await ensureSyntheticDemo(DB, organizationId, userId!);
   const sessionHash = await sha256(sessionToken);
   const sessionId = id("session");
   const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);

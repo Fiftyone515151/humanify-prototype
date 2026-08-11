@@ -1,5 +1,18 @@
 import { z } from "zod";
 
+export const ClarificationSchema = z.object({
+  summary: z.string().min(1),
+  questions: z.array(z.object({
+    id: z.string().min(1),
+    question: z.string().min(1),
+    options: z.array(z.object({
+      id: z.string().min(1),
+      label: z.string().min(1),
+      description: z.string().optional(),
+    })).min(2).max(5),
+  })).min(2).max(4),
+});
+
 export const SkillSchema = z.object({
   name: z.string().min(2),
   purpose: z.string().min(8),
@@ -28,4 +41,40 @@ export const ReflectionSchema = z.object({
   skillReason: z.string(),
   skill: SkillSchema.nullable(),
   memories: z.array(MemorySchema),
+});
+
+export const ValidationSchema = z.object({
+  checks: z.array(z.object({
+    id: z.string().min(1),
+    passed: z.boolean(),
+    score: z.number().min(0).max(100),
+    evidence: z.string().optional(),
+  })),
+  overallScore: z.number().min(0).max(100),
+  passed: z.boolean(),
+  summary: z.string(),
+});
+
+export const SlideDeckSchema = z.object({
+  title: z.string().min(1).max(200),
+  subtitle: z.string().max(200).optional(),
+  theme: z.enum(["minimal", "corporate", "midnight", "slate", "warm", "forest"]),
+  slides: z.array(z.object({
+    layout: z.enum(["cover", "agenda", "section", "bullets", "two-column", "comparison", "metrics", "quote", "closing"]),
+    kicker: z.string().max(60).optional(),
+    heading: z.string().min(1).max(200),
+    subheading: z.string().max(300).optional(),
+    bullets: z.array(z.string().max(300)).max(8).optional(),
+    columns: z.array(z.object({
+      heading: z.string().max(120).optional(),
+      bullets: z.array(z.string().max(300)).max(8),
+    })).max(3).optional(),
+    metrics: z.array(z.object({
+      value: z.string().max(40),
+      label: z.string().max(120),
+      caption: z.string().max(160).optional(),
+    })).max(4).optional(),
+    body: z.string().max(1000).optional(),
+    notes: z.string().max(1200).optional(),
+  })).min(1).max(30),
 });

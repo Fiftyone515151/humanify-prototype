@@ -18,6 +18,13 @@ test("build emits the Humanify application and capability assets", () => {
   assert.match(javascript, /Finish Task/);
   assert.match(javascript, /Review What Humanify Learned/);
   assert.match(javascript, /Skill Hub/);
+  assert.match(javascript, /Turn one task into reusable organizational capability/);
+  assert.match(javascript, /Most AI work disappears when the chat ends/);
+  assert.match(javascript, /From one useful result to a reusable system/);
+  assert.match(javascript, /Build knowledge that compounds with every task/);
+  assert.match(javascript, /Get started/);
+  assert.match(javascript, /Log in/);
+  assert.match(javascript, /\/og\.png/);
   assert.ok(fs.existsSync(path.join(projectRoot, "dist/.openai/drizzle/0000_sharp_grim_reaper.sql")));
   assert.ok(fs.existsSync(path.join(projectRoot, "dist/client/demo/northstar-quarterly-report.pdf")));
   assert.ok(fs.existsSync(path.join(projectRoot, "dist/client/demo/northstar-financials.xlsx")));
