@@ -5,6 +5,7 @@ import Image from "next/image";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { CLARIFICATION_PREFIX, DECK_PREFIX } from "../lib/message-kinds";
+import { ProductTour } from "./tour";
 
 type Page = "home" | "chat" | "review" | "my-dashboard" | "team-dashboard" | "skill-hub" | "knowledge";
 type Scope = "internal" | "client";
@@ -22,7 +23,7 @@ type Memory = {
   confidence: number; evidence: Record<string, string>; source_date?: string; status: string;
 };
 type UsageRow = { category: "chats" | "skills"; total: number; day: string };
-type ConversationSummary = { id: string; title: string; scope: Scope; status: string; skill_id?: string; updated_at: string };
+type ConversationSummary = { id: string; title: string; scope: Scope; status: string; skill_id?: string; updated_at: string; first_prompt?: string | null };
 type Bootstrap = {
   user: User; clients: Client[]; projects: Project[]; conversations: ConversationSummary[]; skills: Skill[];
   memories: Memory[]; usage: UsageRow[]; people: Array<{ id: string; name: string; email: string; role: string; tokens: number; skills: number }>;
@@ -104,6 +105,12 @@ function formatTokens(value: number) {
   return `${(value / 1000).toFixed(value % 1000 === 0 ? 0 : 1)}K`;
 }
 
+function firstSentence(text: string) {
+  const clean = text.replace(/\s+/g, " ").trim();
+  const sentence = (clean.match(/^.*?[.!?。！？]/)?.[0] || clean).replace(/[.。]$/, "").trim();
+  return sentence.length > 64 ? `${sentence.slice(0, 64).trimEnd()}…` : sentence;
+}
+
 function initials(name: string) {
   return name.split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase();
 }
@@ -148,22 +155,26 @@ function Sidebar({ data, page, navigate, newTask, openConversation, signOut }: {
         <IconButton label="Start a new task" onClick={newTask}>+</IconButton>
       </div>
       <nav className="primary-nav" aria-label="Primary navigation">
-        <button className={`nav-button ${page === dashboardPage || page === "my-dashboard" ? "active" : ""}`} type="button" onClick={() => navigate(dashboardPage)}>
+        <button className={`nav-button ${page === dashboardPage || page === "my-dashboard" ? "active" : ""}`} type="button" data-tour="nav-dashboard" onClick={() => navigate(dashboardPage)}>
           <span className="dashboard-glyph" aria-hidden="true">◔</span>Dashboard
         </button>
-        <button className={`nav-button ${page === "skill-hub" ? "active" : ""}`} type="button" onClick={() => navigate("skill-hub")}>
+        <button className={`nav-button ${page === "skill-hub" ? "active" : ""}`} type="button" data-tour="nav-skill-hub" onClick={() => navigate("skill-hub")}>
           <span className="toolkit-glyph" aria-hidden="true">▣</span>Skill Hub
         </button>
       </nav>
       <section className="sidebar-section">
-        <p>Skills</p>
-        {recentSkills.map((skill) => <button type="button" key={skill.id} onClick={() => navigate("skill-hub")}><SquareIcon /><span>{skill.name}</span></button>)}
-        {data.skills.length > 2 && <button className="section-more" type="button" onClick={() => setSkillsOpen(!skillsOpen)} aria-label={skillsOpen ? "Show fewer Skills" : "Show all Skills"}>•••</button>}
+        <h2>Skills</h2>
+        <div className="sidebar-items">
+          {recentSkills.map((skill) => <button type="button" key={skill.id} onClick={() => navigate("skill-hub")}><SquareIcon /><span>{skill.name}</span></button>)}
+          {data.skills.length > 2 && <button className="ellipsis-row" type="button" onClick={() => setSkillsOpen(!skillsOpen)} aria-label={skillsOpen ? "Show fewer Skills" : "Show all Skills"}><SquareIcon /><span>•••</span></button>}
+        </div>
       </section>
       <section className="sidebar-section">
-        <p>Chats</p>
-        {recentChats.map((conversation) => <button type="button" key={conversation.id} onClick={() => openConversation(conversation.id)}><CircleIcon /><span>{conversation.title}</span></button>)}
-        {data.conversations.length > 2 && <button className="section-more" type="button" onClick={() => setChatsOpen(!chatsOpen)} aria-label={chatsOpen ? "Show fewer Chats" : "Show all Chats"}>•••</button>}
+        <h2>Chats</h2>
+        <div className="sidebar-items">
+          {recentChats.map((conversation) => <button type="button" key={conversation.id} title={conversation.first_prompt || conversation.title} onClick={() => openConversation(conversation.id)}><CircleIcon /><span>{firstSentence(conversation.first_prompt || conversation.title)}</span></button>)}
+          {data.conversations.length > 2 && <button className="ellipsis-row" type="button" onClick={() => setChatsOpen(!chatsOpen)} aria-label={chatsOpen ? "Show fewer Chats" : "Show all Chats"}><CircleIcon /><span>•••</span></button>}
+        </div>
       </section>
       <div className="profile-wrap">
         <div className="profile static-profile">
@@ -176,11 +187,12 @@ function Sidebar({ data, page, navigate, newTask, openConversation, signOut }: {
   );
 }
 
-function Home({ data, startingSkill, onStart, onCreateSkill, onManageKnowledge }: {
+function Home({ data, startingSkill, onStart, onCreateSkill, onManageKnowledge, onReplayTour }: {
   data: Bootstrap; startingSkill: Skill | null;
   onStart: (value: { scope: Scope; clientId?: string; projectId?: string; prompt: string; files: File[]; skillId?: string }) => Promise<void>;
   onCreateSkill: () => void;
   onManageKnowledge: (view: KnowledgeView) => void;
+  onReplayTour: () => void;
 }) {
   const [scope, setScope] = useState<Scope>("internal");
   const [clientId, setClientId] = useState(data.clients[0]?.id || "");
@@ -198,7 +210,7 @@ function Home({ data, startingSkill, onStart, onCreateSkill, onManageKnowledge }
     <main className="main-page page-scroll">
       <div className="home-content">
         <div className="home-kicker"><span className="pulse-dot" /> Enterprise intelligence, made reusable</div>
-        <h1>What should we work on?</h1>
+        <h1>Turn your task into a reusable Skill.</h1>
         {startingSkill && <div className="active-skill-banner"><SquareIcon tone="violet" /><span><small>Using Skill</small><strong>{startingSkill.name}</strong></span></div>}
         <div className="scope-picker" role="group" aria-label="Work scope">
           <button className={scope === "internal" ? "active" : ""} type="button" onClick={() => setScope("internal")}><strong>Internal Work</strong><small>Company context</small></button>
@@ -210,7 +222,7 @@ function Home({ data, startingSkill, onStart, onCreateSkill, onManageKnowledge }
             <label>Project<select value={projectId} onChange={(event) => setProjectId(event.target.value)}><option value="">Select project</option>{availableProjects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></label>
           </div>
         )}
-        <div className="prompt-composer">
+        <div className="prompt-composer" data-tour="composer">
           <textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="Work with Humanify" aria-label="Message Humanify" />
           {files.length > 0 && <div className="attachment-list">{files.map((file) => <span className="attachment-chip" key={file.name}><DocumentIcon />{file.name}<button type="button" onClick={() => setFiles(files.filter((item) => item !== file))}>×</button></span>)}</div>}
           <div className="composer-actions">
@@ -218,6 +230,7 @@ function Home({ data, startingSkill, onStart, onCreateSkill, onManageKnowledge }
             <IconButton label="Send message" disabled={busy || !prompt.trim()} onClick={submit}>{busy ? "…" : "↑"}</IconButton>
           </div>
         </div>
+        <button className="tour-replay-button" type="button" onClick={onReplayTour}><span className="pulse-dot" />New here? Take the guided tour</button>
         <div className="quick-heading"><span>Quick Start</span></div>
         <div className="quick-grid">
           <QuickCard number="01" title="Create a Skill" description="Complete any useful task and let Humanify identify the reusable workflow." onClick={onCreateSkill} />
@@ -494,7 +507,7 @@ function AssistantMark() {
   return <span className="assistant-mark" aria-label="Humanify">H</span>;
 }
 
-function Dashboard({ data }: { data: Bootstrap }) {
+function Dashboard({ data, onNewChat }: { data: Bootstrap; onNewChat: () => void }) {
   const [usageOpen, setUsageOpen] = useState<"chats" | "skills" | null>(null);
   const totals = useMemo(() => data.usage.reduce((result, row) => ({ ...result, [row.category]: (result[row.category] || 0) + Number(row.total) }), { chats: 0, skills: 0 } as Record<string, number>), [data.usage]);
   const total = totals.chats + totals.skills;
@@ -512,7 +525,7 @@ function Dashboard({ data }: { data: Bootstrap }) {
   }, [data.usage]);
   return (
     <main className="dashboard-page page-scroll">
-      <PageHeading eyebrow="Personal performance" title="My Dashboard" subtitle="See how your work, Skills, and knowledge compound over time." />
+      <PageHeading eyebrow="Personal performance" title="My Dashboard" subtitle="See how your work, Skills, and knowledge compound over time." action={<button className="primary-action new-chat-button" type="button" onClick={onNewChat}>+ New Chat</button>} />
       <section className="usage-card">
         <div className="usage-summary">
           <span className="section-label">Token Usage</span><small>Total</small><strong className="usage-total">{formatTokens(total)}</strong>
@@ -594,7 +607,7 @@ function KnowledgeManager({ data, view, onViewChange, refresh }: {
   );
 }
 
-function TeamDashboard({ data, refresh }: { data: Bootstrap; refresh: () => Promise<void> }) {
+function TeamDashboard({ data, refresh, onNewChat }: { data: Bootstrap; refresh: () => Promise<void>; onNewChat: () => void }) {
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<"employee" | "admin">("employee");
   const [clientName, setClientName] = useState("");
@@ -618,7 +631,7 @@ function TeamDashboard({ data, refresh }: { data: Bootstrap; refresh: () => Prom
   };
   return (
     <main className="team-page page-scroll">
-      <PageHeading eyebrow="Organization overview" title="Team Dashboard" subtitle="Support adoption without turning work into surveillance." />
+      <PageHeading eyebrow="Organization overview" title="Team Dashboard" subtitle="Support adoption without turning work into surveillance." action={<button className="primary-action new-chat-button" type="button" onClick={onNewChat}>+ New Chat</button>} />
       {notice && <div className="inline-notice">{notice}</div>}
       <div className="team-layout">
         <section className="team-usage-panel">
@@ -739,7 +752,7 @@ function SkillHub({ data, refresh, onUseSkill }: { data: Bootstrap; refresh: () 
           <div className="section-title">
             <div><span className="eyebrow">Reusable capability</span><h2>Skills</h2></div>
             <div className="skill-hub-tools">
-              <button className="secondary-action" type="button" onClick={() => setShowCreate(true)}>+ Create Skill</button>
+              <button className="secondary-action" type="button" data-tour="create-skill" onClick={() => setShowCreate(true)}>+ Create Skill</button>
               <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search skills..." />
             </div>
           </div>
@@ -755,8 +768,8 @@ function SkillHub({ data, refresh, onUseSkill }: { data: Bootstrap; refresh: () 
   );
 }
 
-function PageHeading({ eyebrow, title, subtitle }: { eyebrow: string; title: string; subtitle: string }) {
-  return <header className="page-heading"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{subtitle}</p></header>;
+function PageHeading({ eyebrow, title, subtitle, action }: { eyebrow: string; title: string; subtitle: string; action?: React.ReactNode }) {
+  return <header className="page-heading"><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{subtitle}</p>{action}</header>;
 }
 
 function AssetColumn({ title, items, icon }: { title: string; items: string[]; icon: "square" | "triangle" | "source" }) {
@@ -957,6 +970,7 @@ export function HumanifyApp() {
   const [validateResult, setValidateResult] = useState("");
   const [knowledgeView, setKnowledgeView] = useState<KnowledgeView>("client");
   const [showCreateSkill, setShowCreateSkill] = useState(false);
+  const [tourReplay, setTourReplay] = useState(0);
 
   const refresh = useCallback(async () => {
     try {
@@ -986,7 +1000,7 @@ export function HumanifyApp() {
       const created = await api<{ id: string }>("/api/conversations", {
         method: "POST",
         headers: { "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({ ...value, title: value.prompt.slice(0, 72) }),
+        body: JSON.stringify({ ...value, title: firstSentence(value.prompt) }),
       });
       if (value.files.length) {
         const form = new FormData(); value.files.forEach((file) => form.append("files", file));
@@ -1067,15 +1081,16 @@ export function HumanifyApp() {
       <Sidebar data={data} page={page} navigate={setPage} newTask={() => { setStartingSkill(null); setPage("home"); }} openConversation={loadConversation} signOut={signOut} />
       <div className="content-shell">
         {error && <div className="global-error"><span>!</span>{error}<button type="button" onClick={() => setError("")}>×</button></div>}
-        {page === "home" && <Home data={data} startingSkill={startingSkill} onStart={startTask} onCreateSkill={() => setShowCreateSkill(true)} onManageKnowledge={(view) => { setKnowledgeView(view); setPage("knowledge"); }} />}
+        {page === "home" && <Home data={data} startingSkill={startingSkill} onStart={startTask} onCreateSkill={() => setShowCreateSkill(true)} onManageKnowledge={(view) => { setKnowledgeView(view); setPage("knowledge"); }} onReplayTour={() => setTourReplay((value) => value + 1)} />}
         {page === "chat" && detail && <Chat detail={detail} data={data} loading={busy} streamingText={streamingText} onMessage={message} onFinish={finish} reload={() => loadConversation(detail.conversation.id)} onValidate={validateSkill} validateResult={validateResult} onDeck={makeDeck} />}
         {page === "review" && detail?.review && <Review detail={detail} saving={busy} onSave={saveReview} />}
-        {page === "my-dashboard" && <Dashboard data={data} />}
-        {page === "team-dashboard" && data.user.role === "admin" && <TeamDashboard data={data} refresh={refresh} />}
+        {page === "my-dashboard" && <Dashboard data={data} onNewChat={() => { setStartingSkill(null); setPage("home"); }} />}
+        {page === "team-dashboard" && data.user.role === "admin" && <TeamDashboard data={data} refresh={refresh} onNewChat={() => { setStartingSkill(null); setPage("home"); }} />}
         {page === "skill-hub" && <SkillHub data={data} refresh={refresh} onUseSkill={(skill) => { setStartingSkill(skill); setPage("home"); }} />}
         {page === "knowledge" && <KnowledgeManager data={data} view={knowledgeView} onViewChange={setKnowledgeView} refresh={refresh} />}
       </div>
       {showCreateSkill && <CreateSkillModal onClose={() => setShowCreateSkill(false)} onSaved={async () => { setShowCreateSkill(false); await refresh(); setPage("skill-hub"); }} />}
+      <ProductTour key={data.user.id} userId={data.user.id} role={data.user.role} page={page} skillCount={data.skills.length} conversationCount={data.conversations.length} replayNonce={tourReplay} />
     </div>
   );
 }

@@ -12,7 +12,9 @@ test("build emits the Humanify application and capability assets", () => {
   assert.ok(appAsset, "Humanify client bundle is missing");
   const javascript = fs.readFileSync(path.join(projectRoot, "dist/client", appAsset.file), "utf8");
 
-  assert.match(javascript, /What should we work on/);
+  assert.match(javascript, /Turn your task into a reusable Skill/);
+  assert.match(javascript, /New Chat/);
+  assert.match(javascript, /Take the guided tour/);
   assert.match(javascript, /Internal Work/);
   assert.match(javascript, /Client Work/);
   assert.match(javascript, /Finish Task/);

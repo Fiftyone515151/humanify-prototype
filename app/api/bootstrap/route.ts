@@ -26,8 +26,12 @@ export async function GET() {
            WHERE pm.user_id = ? AND c.organization_id = ? ORDER BY p.name`,
         ).bind(user.id, user.organizationId).all(),
       DB.prepare(
-        `SELECT id, title, scope, status, skill_id, updated_at FROM conversations
-         WHERE organization_id = ? AND (? = 'admin' OR owner_id = ?) ORDER BY updated_at DESC LIMIT 20`,
+        `SELECT c.id, c.title, c.scope, c.status, c.skill_id, c.updated_at,
+                (SELECT substr(m.content, 1, 200) FROM messages m
+                 WHERE m.conversation_id = c.id AND m.role = 'user'
+                 ORDER BY m.created_at LIMIT 1) AS first_prompt
+         FROM conversations c
+         WHERE c.organization_id = ? AND (? = 'admin' OR c.owner_id = ?) ORDER BY c.updated_at DESC LIMIT 20`,
       ).bind(user.organizationId, user.role, user.id).all(),
       DB.prepare(
         `SELECT s.id, s.name, s.purpose, s.visibility, s.status, s.lifecycle, s.owner_id, u.name AS creator,
