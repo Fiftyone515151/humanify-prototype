@@ -23,6 +23,11 @@ test("build emits the Humanify application and capability assets", () => {
   assert.match(javascript, /Turn one task into reusable organizational capability/);
   assert.match(javascript, /Most AI work disappears when the chat ends/);
   assert.match(javascript, /From one useful result to a reusable system/);
+  assert.match(javascript, /Learn more about Humanify/);
+  assert.match(javascript, /The Problem/);
+  assert.match(javascript, /The Solution/);
+  assert.match(javascript, /Forward Deployed Engineer/);
+  assert.match(javascript, /Let machines carry repetition/);
   assert.match(javascript, /Build knowledge that compounds with every task/);
   assert.match(javascript, /Get started/);
   assert.match(javascript, /Log in/);

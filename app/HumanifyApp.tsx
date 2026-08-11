@@ -57,7 +57,8 @@ type Clarification = {
     options: Array<{ id: string; label: string; description?: string }>;
   }>;
 };
-type AuthView = "checking" | "landing" | "login" | "register";
+type AuthView = "checking" | "landing" | "learn" | "login" | "register";
+type LearnSection = "problem" | "solution" | "future";
 
 class ApiError extends Error {
   status: number;
@@ -788,7 +789,141 @@ function LandingLogo() {
   return <span className="landing-logo-mark" aria-hidden="true"><i /><i /><i /><i /></span>;
 }
 
-function LandingPage({ onLogin, onRegister }: { onLogin: () => void; onRegister: () => void }) {
+function LearnMorePage({ onBack, onLogin, onRegister }: { onBack: () => void; onLogin: () => void; onRegister: () => void }) {
+  const sections: Array<{ id: LearnSection; number: string; label: string; summary: string }> = [
+    { id: "problem", number: "01", label: "The Problem", summary: "Why useful AI work keeps disappearing" },
+    { id: "solution", number: "02", label: "The Solution", summary: "How one task becomes reusable capability" },
+    { id: "future", number: "03", label: "Future Plan", summary: "How FDEs help enterprises adopt and evolve" },
+  ];
+  const solutionSteps = [
+    { title: "Bring real work", detail: "Start with the actual task, files, audience, and outcome—not a perfect prompt." },
+    { title: "Load context", detail: "Retrieve only the company, account, and project Knowledge the user is authorized to access." },
+    { title: "Confirm intent", detail: "A person confirms the objective, audience, and format before the system executes." },
+    { title: "Reuse the method", detail: "Reflect on what worked, extract a governed Skill, and validate it on new inputs." },
+  ];
+  const [active, setActive] = useState<LearnSection>("problem");
+  const [solutionFocus, setSolutionFocus] = useState(0);
+  const activeIndex = sections.findIndex((section) => section.id === active);
+
+  const move = useCallback((direction: -1 | 1) => {
+    const next = (activeIndex + direction + sections.length) % sections.length;
+    setActive(sections[next].id);
+  }, [activeIndex, sections.length]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select")) return;
+      if (event.key === "ArrowLeft") move(-1);
+      if (event.key === "ArrowRight") move(1);
+      if (event.key === "Escape") onBack();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [move, onBack]);
+
+  return (
+    <main className="learn-page">
+      <header className="learn-topbar">
+        <button className="learn-brand" type="button" onClick={onBack} aria-label="Back to Humanify home"><LandingLogo /><span>Humanify</span></button>
+        <div className="learn-topbar-actions">
+          <button className="learn-back" type="button" onClick={onBack}><span aria-hidden="true">←</span> Back to home</button>
+          <button className="learn-login" type="button" onClick={onLogin}>Log in</button>
+          <button className="learn-start" type="button" onClick={onRegister}>Get started <span aria-hidden="true">↗</span></button>
+        </div>
+      </header>
+
+      <div className="learn-shell">
+        <aside className="learn-sidebar" aria-label="Learn more sections">
+          <div className="learn-sidebar-heading"><span>Humanify overview</span><strong>Three ideas.<br />One learning system.</strong></div>
+          <nav>
+            {sections.map((section) => (
+              <button key={section.id} className={active === section.id ? "active" : ""} type="button" onClick={() => setActive(section.id)} aria-current={active === section.id ? "page" : undefined}>
+                <span>{section.number}</span><span><strong>{section.label}</strong><small>{section.summary}</small></span><i aria-hidden="true">→</i>
+              </button>
+            ))}
+          </nav>
+          <p className="learn-keyboard-hint"><span>←</span><span>→</span> Use arrow keys to explore</p>
+        </aside>
+
+        <section className="learn-stage-area" aria-live="polite">
+          <div className="learn-stage-frame">
+            <div className="learn-stage" key={active}>
+              {active === "problem" && (
+                <article className="learn-slide learn-slide-problem">
+                  <div className="learn-slide-copy">
+                    <span className="learn-slide-label">01 · The Problem</span>
+                    <h1>AI work disappears when the chat ends.</h1>
+                    <p>Teams solve the same problems again and again. Context stays fragmented, strong workflows remain personal, and the next person starts from zero.</p>
+                    <div className="learn-slide-takeaway"><span>What gets lost</span><strong>Context · Judgment · Method · Learning</strong></div>
+                  </div>
+                  <div className="repetition-visual" aria-label="Repeated tasks restarting without shared organizational memory">
+                    <div className="repetition-caption"><span>Same task</span><span>New chat</span><span>Start over</span></div>
+                    {[0, 1, 2].map((column) => (
+                      <div className={`repetition-column repetition-column-${column + 1}`} key={column}>
+                        <span>Find context</span><span>Rebuild prompt</span><span>Check assumptions</span><span>Draft output</span>
+                      </div>
+                    ))}
+                    <div className="repetition-reset"><span>×</span> No reusable memory</div>
+                  </div>
+                </article>
+              )}
+
+              {active === "solution" && (
+                <article className="learn-slide learn-slide-solution">
+                  <header className="learn-solution-heading">
+                    <div><span className="learn-slide-label">02 · The Solution</span><h1>Turn one task into reusable organizational capability.</h1></div>
+                    <p>Humanify connects authorized context, human judgment, execution, and reflection in one governed learning loop.</p>
+                  </header>
+                  <div className="learn-solution-flow" aria-label="Humanify workflow">
+                    {solutionSteps.map((step, index) => (
+                      <button key={step.title} className={solutionFocus === index ? "active" : ""} type="button" onClick={() => setSolutionFocus(index)}>
+                        <span>0{index + 1}</span><strong>{step.title}</strong><i aria-hidden="true">{index === 1 ? "◇" : index === 2 ? "✓" : index === 3 ? "∞" : "↗"}</i>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="learn-solution-detail">
+                    <span>Selected step · 0{solutionFocus + 1}</span><strong>{solutionSteps[solutionFocus].title}</strong><p>{solutionSteps[solutionFocus].detail}</p>
+                  </div>
+                  <p className="learn-loop-note"><span aria-hidden="true">↻</span> Every reviewed task makes the next task easier to execute, govern, and reuse.</p>
+                </article>
+              )}
+
+              {active === "future" && (
+                <article className="learn-slide learn-slide-future">
+                  <div className="learn-future-grid">
+                    <div className="learn-future-copy">
+                      <span className="learn-slide-label">03 · Future Plan</span>
+                      <h1>Deploy with the enterprise. Evolve with the work.</h1>
+                      <p>Traditional enterprises do not need another tool dropped at the door. They need a partner who can translate real operating work into trusted, reusable AI capability.</p>
+                    </div>
+                    <div className="learn-fde-card">
+                      <div className="learn-fde-title"><span>FDE</span><div><small>New operating role</small><strong>Forward Deployed Engineer</strong></div></div>
+                      <ol>
+                        <li><span>01</span><div><strong>Embed</strong><p>Work alongside teams where knowledge and judgment already live.</p></div></li>
+                        <li><span>02</span><div><strong>Co-design</strong><p>Turn high-value workflows into governed Humanify Skills.</p></div></li>
+                        <li><span>03</span><div><strong>Scale</strong><p>Train internal champions and feed validated learning back into the platform.</p></div></li>
+                      </ol>
+                    </div>
+                  </div>
+                  <div className="learn-vision-strip"><strong>Let machines carry repetition.<br />Let people carry judgment.</strong><p>More room to create, decide, build relationships, and own responsibility—the work that needs a human.</p></div>
+                </article>
+              )}
+            </div>
+
+            <div className="learn-controls">
+              <span><strong>0{activeIndex + 1}</strong> / 03</span>
+              <div className="learn-progress" aria-hidden="true"><i style={{ width: `${((activeIndex + 1) / sections.length) * 100}%` }} /></div>
+              <div><button type="button" onClick={() => move(-1)} aria-label="Previous section">←</button><button type="button" onClick={() => move(1)} aria-label="Next section">→</button></div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}
+
+function LandingPage({ onLogin, onRegister, onLearn }: { onLogin: () => void; onRegister: () => void; onLearn: () => void }) {
   const workflow = [
     ["01", "Bring real work", "Start with a task, files, and the outcome you need—not a perfect prompt."],
     ["02", "Ground it in context", "Humanify retrieves only the company, account, and project Knowledge you are authorized to use."],
@@ -801,7 +936,7 @@ function LandingPage({ onLogin, onRegister }: { onLogin: () => void; onRegister:
         <a className="landing-brand" href="#top" aria-label="Humanify home"><LandingLogo /><span>Humanify</span></a>
         <div className="landing-nav-links">
           <a href="#how-it-works">How it works</a>
-          <a href="#why-humanify">Why Humanify</a>
+          <button className="landing-learn-link" type="button" onClick={onLearn}>Learn more about Humanify</button>
         </div>
         <button className="landing-login" type="button" onClick={onLogin}>Log in</button>
       </nav>
@@ -813,7 +948,7 @@ function LandingPage({ onLogin, onRegister }: { onLogin: () => void; onRegister:
           <p>Humanify combines authorized company context, human judgment, and AI execution. When a workflow works, it becomes a governed Skill your team can reuse—not another prompt lost in chat history.</p>
           <div className="landing-hero-actions">
             <button className="landing-primary" type="button" onClick={onRegister}>Get started <span aria-hidden="true">→</span></button>
-            <button className="landing-secondary" type="button" onClick={onLogin}>Log in</button>
+            <button className="landing-secondary" type="button" onClick={onLearn}>Learn more about Humanify</button>
           </div>
           <div className="landing-proof" aria-label="Humanify product principles">
             <span>Authorized context</span><span>Human approval</span><span>Validated reuse</span>
@@ -1072,7 +1207,8 @@ export function HumanifyApp() {
     } catch (nextError) { setError((nextError as Error).message); } finally { setBusy(false); }
   };
 
-  if (!data && authView === "landing") return <LandingPage onLogin={() => setAuthView("login")} onRegister={() => setAuthView("register")} />;
+  if (!data && authView === "landing") return <LandingPage onLogin={() => setAuthView("login")} onRegister={() => setAuthView("register")} onLearn={() => setAuthView("learn")} />;
+  if (!data && authView === "learn") return <LearnMorePage onBack={() => setAuthView("landing")} onLogin={() => setAuthView("login")} onRegister={() => setAuthView("register")} />;
   if (!data && (authView === "login" || authView === "register")) return <AuthPage key={authView} initialMode={authView} onAuthed={refresh} onBack={() => setAuthView("landing")} />;
   if (!data) return <main className="loading-page"><span className="spinner" /><p>{error || "Opening Humanify..."}</p></main>;
   if (!data.user.organizationId) return <OnboardingPage user={data.user} onDone={refresh} />;
