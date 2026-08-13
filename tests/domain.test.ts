@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { File } from "node:buffer";
 import fs from "node:fs";
 import test from "node:test";
-import { ClarificationSchema, ReflectionSchema } from "../lib/contracts";
+import { ClarificationSchema, normalizeReflection, ReflectionSchema } from "../lib/contracts";
 import { extractSource, validateUpload } from "../lib/files";
 import { renderSkillMarkdown, sanitizeSkill } from "../lib/skills";
 
@@ -48,6 +48,48 @@ test("one reflection contract supports unrelated tasks", () => {
     });
     assert.equal(parsed.skill?.name, name);
   }
+});
+
+test("reflection normalizer repairs the near-miss shapes the reasoning model returns", () => {
+  // Exact production failure: clarificationQuestions as objects and a free-form input type.
+  const parsed = ReflectionSchema.parse(normalizeReflection({
+    skillRecommended: true,
+    skillReason: "The workflow repeats.",
+    skill: {
+      name: "Meeting Recap",
+      purpose: "Turn a client meeting into a structured recap.",
+      whenToUse: ["After each client meeting"],
+      inputs: [{ name: "Notes", type: "string", required: 1 }, { type: "file", required: true }],
+      clarificationQuestions: [{ question: "Who is the audience?" }, { id: "q2", question: "How formal?" }],
+      steps: ["Review notes", { text: "Draft the recap" }],
+      contextRequirements: [],
+      approvalPoints: ["Human review"],
+      outputContract: ["Markdown"],
+      qualityChecks: ["Actions have owners"],
+    },
+    memories: [
+      { scope: "company", category: "tone", statement: "Recaps use a confident tone.", evidence: { type: "message", id: "m1", locator: "chat", quote: "confident tone" }, sourceDate: null, confidence: "80", supersedesId: null },
+      { scope: "invalid-scope", category: "x", statement: "bad", evidence: {}, confidence: 10 },
+    ],
+  }));
+  assert.equal(parsed.skill?.clarificationQuestions[0], "Who is the audience?");
+  assert.equal(parsed.skill?.inputs.length, 1);
+  assert.equal(parsed.skill?.inputs[0].type, "text");
+  assert.equal(parsed.skill?.steps[1], "Draft the recap");
+  assert.equal(parsed.memories.length, 1);
+  assert.equal(parsed.memories[0].confidence, 80);
+});
+
+test("reflection normalizer nulls an unusable skill instead of failing the reflection", () => {
+  const parsed = ReflectionSchema.parse(normalizeReflection({
+    skillRecommended: true,
+    skillReason: "",
+    skill: { name: "X", purpose: "too short" },
+    memories: [],
+  }));
+  assert.equal(parsed.skill, null);
+  assert.equal(parsed.skillRecommended, false);
+  assert.ok(parsed.skillReason.length > 0);
 });
 
 test("clarification contract requires useful questions with choices", () => {

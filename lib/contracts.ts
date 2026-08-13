@@ -43,6 +43,65 @@ export const ReflectionSchema = z.object({
   memories: z.array(MemorySchema),
 });
 
+// The reflection model frequently returns near-miss shapes (objects where strings
+// are expected, free-form input types). Normalize before parsing so one stray field
+// doesn't fail the whole finish operation — a malformed skill degrades to null and
+// malformed memories are dropped individually instead of rejecting the reflection.
+function reflectionString(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    for (const key of ["question", "text", "label", "value", "statement", "description", "name"]) {
+      if (typeof record[key] === "string" && record[key]) return record[key] as string;
+    }
+  }
+  return value == null ? "" : String(value);
+}
+
+function reflectionStringArray(value: unknown): string[] {
+  return (Array.isArray(value) ? value : []).map(reflectionString).filter(Boolean);
+}
+
+const INPUT_TYPE_ALIASES: Record<string, "text" | "file" | "choice"> = {
+  text: "text", string: "text", textarea: "text", number: "text", date: "text",
+  file: "file", document: "file", upload: "file", attachment: "file", files: "file",
+  choice: "choice", select: "choice", option: "choice", options: "choice", enum: "choice", boolean: "choice",
+};
+
+export function normalizeReflection(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object") return raw;
+  const value: Record<string, any> = { ...(raw as Record<string, any>) };
+  if (value.skill && typeof value.skill === "object") {
+    const skill: Record<string, any> = { ...value.skill };
+    for (const key of ["whenToUse", "clarificationQuestions", "steps", "contextRequirements", "approvalPoints", "outputContract", "qualityChecks"]) {
+      skill[key] = reflectionStringArray(skill[key]);
+    }
+    skill.inputs = (Array.isArray(skill.inputs) ? skill.inputs : [])
+      .map((input: any) => ({
+        name: reflectionString(input?.name),
+        type: INPUT_TYPE_ALIASES[String(input?.type || "").toLowerCase()] || "text",
+        required: Boolean(input?.required),
+      }))
+      .filter((input: { name: string }) => input.name);
+    if (SkillSchema.safeParse(skill).success) {
+      value.skill = skill;
+    } else {
+      value.skill = null;
+      value.skillRecommended = false;
+      if (typeof value.skillReason !== "string" || !value.skillReason) value.skillReason = "The drafted Skill did not pass validation.";
+    }
+  }
+  value.memories = (Array.isArray(value.memories) ? value.memories : [])
+    .map((memory: any) => ({
+      ...memory,
+      confidence: Number(memory?.confidence),
+      sourceDate: memory?.sourceDate ?? null,
+      supersedesId: memory?.supersedesId ?? null,
+    }))
+    .filter((memory: unknown) => MemorySchema.safeParse(memory).success);
+  return value;
+}
+
 export const ValidationSchema = z.object({
   checks: z.array(z.object({
     id: z.string().min(1),
